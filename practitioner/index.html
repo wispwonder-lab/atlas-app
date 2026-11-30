@@ -133,6 +133,7 @@
   <section id="screen-schedule" hidden>
     <h2 id="schedule-heading" tabindex="-1">My Schedule</h2>
     <p class="instruction" id="schedule-subheading"></p>
+    <button type="button" class="small-btn" id="settings-open-btn">Settings</button>
 
     <div id="reception-override-area"></div>
 
@@ -159,10 +160,23 @@
     <h3>Today's appointments</h3>
     <ul class="appt-list" id="appt-list"></ul>
 
-    <h3>Walk-ins added directly to the queue</h3>
-    <ul class="appt-list" id="queue-walkin-list"></ul>
+    <section id="queue-walkin-section" aria-labelledby="queue-walkin-heading">
+      <h3 id="queue-walkin-heading">Walk-ins added directly to the queue</h3>
+      <ul class="appt-list" id="queue-walkin-list"></ul>
+    </section>
 
     <div id="extra-roles-area"></div>
+  </section>
+
+  <!-- PRACTITIONER SETTINGS -->
+  <section id="screen-settings" hidden>
+    <h2 id="settings-heading" tabindex="-1">Settings</h2>
+    <p class="instruction">Choose how you manage patient arrivals.</p>
+    <div class="toggle-row">
+      <span class="label-group">Uses waiting-room queue<span class="sub">Turn this on if reception should add your patients to a waiting-room queue.</span></span>
+      <button type="button" class="toggle-btn" id="queue-enabled-toggle" aria-pressed="false">Off</button>
+    </div>
+    <button type="button" class="back-btn" id="settings-back-btn">Back to My Schedule</button>
   </section>
 
   <!-- BOOK: CHOOSE PRACTITIONER -->
@@ -265,6 +279,7 @@ let myPractitionerName = null;
 let myPractice_id = null;
 let myLocationId = null;
 let myAppointmentDuration = 30;
+let myQueueEnabled = false;
 let soloMode = false;
 let receptionUnavailable = false;
 let hasReceptionStaff = true;
@@ -363,9 +378,18 @@ async function handleLoggedIn(user){
   const { data: practiceRow } = await db
     .from('practices').select('has_reception_staff').eq('id', myPractice_id).maybeSingle();
   hasReceptionStaff = practiceRow ? practiceRow.has_reception_staff !== false : true;
-  const { data: practitionerRow } = await db.from('practitioners').select('location_id, appointment_duration_minutes').eq('id', myPractitionerId).maybeSingle();
-  myLocationId = practitionerRow ? practitionerRow.location_id : null;
-  myAppointmentDuration = practitionerRow && practitionerRow.appointment_duration_minutes ? practitionerRow.appointment_duration_minutes : 30;
+  const { data: practitionerRow, error: practitionerLoadError } = await db.from('practitioners').select('location_id, appointment_duration_minutes, queue_enabled').eq('id', myPractitionerId).maybeSingle();
+  if(practitionerLoadError || !practitionerRow){
+    showError('We could not load your practitioner settings. Please sign in again or contact your practice administrator.');
+    await db.auth.signOut();
+    return;
+  }
+  myLocationId = practitionerRow.location_id || null;
+  myAppointmentDuration = practitionerRow.appointment_duration_minutes || 30;
+  myQueueEnabled = practitionerRow.queue_enabled === true;
+  $('#queue-walkin-section').hidden = !myQueueEnabled;
+  $('#queue-enabled-toggle').setAttribute('aria-pressed', String(myQueueEnabled));
+  $('#queue-enabled-toggle').textContent = myQueueEnabled ? 'On' : 'Off';
   $('#solo-toggle-row').hidden = !hasReceptionStaff;
   $('#solo-tools-area').hidden = hasReceptionStaff;
   if(!hasReceptionStaff){ soloMode = true; }
@@ -447,6 +471,14 @@ async function loadSchedule(){
   todaysAppointments = data || [];
 
   const { start, end } = localDayBounds(today);
+  if(!myQueueEnabled){
+    todaysQueueWalkins = [];
+    renderReceptionOverride();
+    renderFocusArea();
+    renderApptList();
+    renderQueueWalkins();
+    return;
+  }
   const { data: walkins, error: walkinError } = await db
     .from('queue_entries')
     .select('id, status, checked_in_at, patients(first_name, surname)')
@@ -584,6 +616,39 @@ function renderQueueWalkins(){
     list.appendChild(li);
   });
 }
+
+$('#settings-open-btn').addEventListener('click', () => {
+  $('#queue-enabled-toggle').setAttribute('aria-pressed', String(myQueueEnabled));
+  $('#queue-enabled-toggle').textContent = myQueueEnabled ? 'On' : 'Off';
+  showScreen('screen-settings');
+});
+
+$('#settings-back-btn').addEventListener('click', async () => {
+  showScreen('screen-schedule');
+  await loadSchedule();
+});
+
+$('#queue-enabled-toggle').addEventListener('click', async () => {
+  const btn = $('#queue-enabled-toggle');
+  const nextValue = btn.getAttribute('aria-pressed') !== 'true';
+  btn.disabled = true;
+  clearError();
+  const { error } = await db.rpc('practitioner_set_my_queue_enabled', { p_queue_enabled: nextValue });
+  btn.disabled = false;
+  if(error){
+    showError(error.message && error.message.includes('active queue entries')
+      ? error.message
+      : 'We could not save your queue preference. Technical detail: ' + error.message);
+    return;
+  }
+  myQueueEnabled = nextValue;
+  btn.setAttribute('aria-pressed', String(myQueueEnabled));
+  btn.textContent = myQueueEnabled ? 'On' : 'Off';
+  $('#queue-walkin-section').hidden = !myQueueEnabled;
+  announce('Waiting-room queue ' + (myQueueEnabled ? 'enabled.' : 'disabled.'));
+  showScreen('screen-schedule');
+  await loadSchedule();
+});
 
 $('#solo-toggle').addEventListener('click', async () => {
   soloMode = !soloMode;
@@ -965,6 +1030,7 @@ async function updateStatus(newStatus, eventText){
 // status from the Practitioner page. Only touches a queue entry that is
 // still active.
 async function syncQueueFromAppointment(appointmentId, newStatus){
+  if(!myQueueEnabled) return;
   const queueStatusMap = {
     'with-practitioner': 'with_practitioner',
     'completed': 'completed'
@@ -1022,6 +1088,8 @@ $('#logout-btn').addEventListener('click', async () => {
   if(practitionerRealtimeChannel){ await db.removeChannel(practitionerRealtimeChannel); practitionerRealtimeChannel = null; }
   await db.auth.signOut();
   myPractitionerId = null; myPractitionerName = null; myPractice_id = null;
+  myQueueEnabled = false;
+  $('#queue-walkin-section').hidden = true;
   soloMode = false; receptionUnavailable = false; hasReceptionStaff = true;
   $('#solo-toggle-row').hidden = false;
   $('#solo-toggle').setAttribute('aria-pressed', 'false');
