@@ -90,6 +90,7 @@
   .status.called{ background:var(--warning-bg); color:#92400e; }
   .status.stepped-away{ background:#f1f5f9; color:var(--text-muted); }
   .status.left{ background:#f1f5f9; color:var(--text-muted); }
+  .status.not-completed{ background:var(--warning-bg); color:#92400e; }
   .no-appts{ color:var(--text-muted); padding:var(--s2) 0; }
   .visually-hidden{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
   .loading-text{ color:var(--text-muted); padding:var(--s2) 0; }
@@ -166,6 +167,12 @@
     <h2 id="today-heading" tabindex="-1">Today's Schedule</h2>
     <p class="instruction" id="today-date"></p>
     <div class="summary-line" id="summary-line"></div>
+    <div class="stat-grid" id="live-queue-summary" aria-label="Live queue summary">
+      <div class="stat-box"><span class="stat-number" id="queue-summary-waiting">—</span><span class="stat-label">Waiting</span></div>
+      <div class="stat-box"><span class="stat-number" id="queue-summary-consulting">—</span><span class="stat-label">In consultation</span></div>
+      <div class="stat-box"><span class="stat-number" id="queue-summary-completed">—</span><span class="stat-label">Completed</span></div>
+    </div>
+    <button type="button" class="small-btn" id="queue-summary-open-btn">Open full queue</button>
 
     <div class="top-row" style="margin-top:var(--s3);">
       <h3 style="margin:0;">Appointments</h3>
@@ -336,12 +343,20 @@
   <!-- ADD WALK-IN TO QUEUE -->
   <section id="screen-wq-patient" hidden>
     <h2 id="wq-patient-heading" tabindex="-1">Add Walk-in to Queue</h2>
-    <p class="instruction">No appointment time or practitioner is needed — they'll join the waiting list.</p>
+    <p class="instruction">Choose the location and practitioner who will see this walk-in.</p>
 
     <div id="wq-location-area" hidden>
       <div class="field">
         <label for="wq-location-select">Which location are they at?</label>
         <select id="wq-location-select"></select>
+      </div>
+    </div>
+
+    <div id="wq-practitioner-area">
+      <div class="field">
+        <label for="wq-practitioner-select">Practitioner</label>
+        <select id="wq-practitioner-select"></select>
+        <p class="instruction" id="wq-practitioner-help">Only practitioners scheduled to work at this location today are listed.</p>
       </div>
     </div>
 
@@ -446,6 +461,11 @@
     <h2 id="eod-heading" tabindex="-1">End of Day</h2>
     <p class="instruction" id="eod-date"></p>
     <div class="stat-grid" id="eod-stats"></div>
+    <h3>Not Completed</h3>
+    <p class="instruction">Queue entries closed at the end of a day are kept here for reference. They are not marked as completed.</p>
+    <div id="eod-not-completed"></div>
+    <div id="eod-action-area"></div>
+    <button type="button" class="primary" id="eod-clear-queue-btn">End Day &amp; Clear Queue</button>
     <h3>Tomorrow's schedule</h3>
     <div id="eod-tomorrow"></div>
   </section>
@@ -497,6 +517,8 @@ const live = $('#live-region');
 let staffPracticeId = null;
 let staffLocationId = null;
 let staffLocationName = null;
+let queueEnabledPractitionerIds = [];
+let receptionRealtimeChannel = null;
 let showAllToday = false;
 let todaysAppointments = [];
 
@@ -564,6 +586,43 @@ async function checkExistingSession(){
   if(session) await handleLoggedIn(session.user);
 }
 
+function localDayBounds(date = new Date()){
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const end = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+async function archivePreviousDayQueueEntries(){
+  const { start } = localDayBounds();
+  const { error } = await db.rpc('archive_queue_entries_for_period', {
+    p_start: '1900-01-01T00:00:00.000Z',
+    p_end: start,
+    p_location_id: staffLocationId || null
+  });
+  return error ? ('We could not close yesterday\'s unfinished queue entries automatically. Technical detail: ' + error.message) : null;
+}
+
+function startReceptionRealtime(){
+  if(receptionRealtimeChannel) db.removeChannel(receptionRealtimeChannel);
+  receptionRealtimeChannel = db.channel('reception-practice-' + staffPracticeId)
+    .on('postgres_changes', { event:'*', schema:'public', table:'appointments', filter:'practice_id=eq.' + staffPracticeId }, () => {
+      if(!$('#screen-today').hidden) loadToday();
+      if(!$('#screen-ps').hidden) renderPsResults($('#ps-select').value);
+    })
+    .on('postgres_changes', { event:'*', schema:'public', table:'practitioners', filter:'practice_id=eq.' + staffPracticeId }, async () => {
+      await refreshQueueAvailability();
+      if(!$('#screen-today').hidden) loadToday();
+      if(!$('#screen-queue').hidden) loadQueue();
+    })
+    .on('postgres_changes', { event:'*', schema:'public', table:'queue_entries', filter:'practice_id=eq.' + staffPracticeId }, () => {
+      if(!$('#screen-today').hidden) loadToday();
+      if(!$('#screen-queue').hidden) loadQueue();
+      if(!$('#screen-ps').hidden) renderPsResults($('#ps-select').value);
+      if(!$('#screen-eod').hidden) renderNotCompletedQueue();
+    })
+    .subscribe();
+}
+
 async function handleLoggedIn(user){
   const { data: roleRow, error: roleErr } = await db
     .from('staff_roles').select('full_name, role, is_active, practice_id, location_id')
@@ -590,9 +649,35 @@ async function handleLoggedIn(user){
   $('#brand-eyebrow').textContent = 'Atlas — ' + roleRow.role.charAt(0).toUpperCase() + roleRow.role.slice(1);
   $('#page-title').textContent = 'Hi, ' + roleRow.full_name.split(' ')[0];
   $('#logout-btn').hidden = false;
+  await refreshQueueAvailability();
 
   showScreen('screen-today');
+  const archiveError = await archivePreviousDayQueueEntries();
+  startReceptionRealtime();
   await loadToday();
+  if(archiveError) showError(archiveError);
+}
+
+async function refreshQueueAvailability(){
+  let query = db.from('practitioners').select('id').eq('practice_id', staffPracticeId).eq('queue_enabled', true);
+  if(staffLocationId) query = query.eq('location_id', staffLocationId);
+  const { data, error } = await query;
+  if(error){
+    queueEnabledPractitionerIds = [];
+    $('#wq-nav-btn').hidden = true;
+    $('#queue-nav-btn').hidden = true;
+    $('#live-queue-summary').hidden = true;
+    $('#queue-summary-open-btn').hidden = true;
+    showError('We could not load practitioner queue settings. Queue controls are temporarily unavailable.');
+    return [];
+  }
+  queueEnabledPractitionerIds = (data || []).map(row => row.id);
+  const enabled = queueEnabledPractitionerIds.length > 0;
+  $('#wq-nav-btn').hidden = !enabled;
+  $('#queue-nav-btn').hidden = !enabled;
+  $('#live-queue-summary').hidden = !enabled;
+  $('#queue-summary-open-btn').hidden = !enabled;
+  return queueEnabledPractitionerIds;
 }
 
 async function loadToday(){
@@ -605,7 +690,7 @@ async function loadToday(){
 
   let query = db
     .from('appointments')
-    .select('id, appointment_time, status, reason, is_emergency, patients(first_name, surname, email, mobile_number), practitioners(name), locations(name)')
+    .select('id, appointment_time, status, reason, is_emergency, patients(first_name, surname, email, mobile_number), practitioners(name, queue_enabled), locations(name)')
     .eq('practice_id', staffPracticeId)
     .eq('appointment_date', todayStr);
   if(staffLocationId) query = query.eq('location_id', staffLocationId);
@@ -621,7 +706,7 @@ async function loadToday(){
   const dayEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1).toISOString();
   let wqQuery = db
     .from('queue_entries')
-    .select('id, status, checked_in_at, patients(first_name, surname)')
+    .select('id, status, checked_in_at, practitioner_id, patients(first_name, surname), practitioners(name, queue_enabled)')
     .eq('practice_id', staffPracticeId)
     .eq('is_walk_in', true)
     .is('appointment_id', null)
@@ -630,27 +715,61 @@ async function loadToday(){
   if(staffLocationId) wqQuery = wqQuery.eq('location_id', staffLocationId);
   const { data: wqData, error: wqError } = await wqQuery;
 
-  const walkInEntries = (wqError ? [] : (wqData || [])).map(w => ({
+  const walkInEntries = (wqError ? [] : (wqData || []).filter(w => w.practitioners && w.practitioners.queue_enabled === true)).map(w => ({
     id: w.id,
     isWalkInQueueEntry: true,
     appointment_time: new Date(w.checked_in_at).toTimeString().slice(0,5),
     status: w.status,
+    practitioner_id: w.practitioner_id,
+    practitioners: w.practitioners,
     patients: w.patients
   }));
 
   todaysAppointments = [...(data || []), ...walkInEntries].sort((a,b) => (a.appointment_time || '').localeCompare(b.appointment_time || ''));
   renderToday();
+  await renderLiveQueueSummary();
 }
 
+async function renderLiveQueueSummary(){
+  const enabledIds = await refreshQueueAvailability();
+  if(enabledIds.length === 0) return;
+  const { start, end } = localDayBounds();
+  let query = db.from('queue_entries').select('status')
+    .eq('practice_id', staffPracticeId)
+    .gte('checked_in_at', start).lt('checked_in_at', end)
+    .in('status', ['waiting', 'called', 'stepped_away', 'with_practitioner', 'completed']);
+  if(staffLocationId) query = query.eq('location_id', staffLocationId);
+  query = query.in('practitioner_id', enabledIds);
+  const { data, error } = await query;
+  if(error){
+    $('#queue-summary-waiting').textContent = '—';
+    $('#queue-summary-consulting').textContent = '—';
+    $('#queue-summary-completed').textContent = '—';
+    return;
+  }
+  const entries = data || [];
+  $('#queue-summary-waiting').textContent = entries.filter(e => ['waiting','called','stepped_away'].includes(e.status)).length;
+  $('#queue-summary-consulting').textContent = entries.filter(e => e.status === 'with_practitioner').length;
+  $('#queue-summary-completed').textContent = entries.filter(e => e.status === 'completed').length;
+}
+
+$('#queue-summary-open-btn').addEventListener('click', () => {
+  showScreen('screen-queue');
+  loadQueue();
+});
+
 function renderToday(){
-  const finishedQueueStatuses = ['completed','left'];
+  const finishedQueueStatuses = ['completed','left','not_completed'];
   const isFinished = a => a.isWalkInQueueEntry
     ? finishedQueueStatuses.includes(a.status)
     : (a.status === 'completed' || a.status === 'cancelled' || a.status === 'no-show');
 
-  const active = todaysAppointments.filter(a => !(a.isWalkInQueueEntry ? a.status === 'left' : a.status === 'cancelled'));
-  const cancelled = todaysAppointments.filter(a => a.isWalkInQueueEntry ? a.status === 'left' : a.status === 'cancelled');
-  $('#summary-line').textContent = active.length + ' appointment' + (active.length === 1 ? '' : 's') + ' today, ' + cancelled.length + ' cancelled.';
+  const isInactive = a => a.isWalkInQueueEntry
+    ? ['left','not_completed'].includes(a.status)
+    : (a.status === 'cancelled' || a.status === 'no-show');
+  const active = todaysAppointments.filter(a => !isInactive(a));
+  const inactive = todaysAppointments.filter(isInactive);
+  $('#summary-line').textContent = active.length + ' active item' + (active.length === 1 ? '' : 's') + ' today, ' + inactive.length + ' no longer active.';
 
   const visible = showAllToday
     ? todaysAppointments
@@ -680,10 +799,11 @@ function renderToday(){
 
     if(a.isWalkInQueueEntry){
       const cssStatus = a.status.replace(/_/g, '-');
-      const labels = { waiting:'Waiting', called:'Called', 'with_practitioner':'With Practitioner', stepped_away:'Stepped Away', completed:'Completed', left:'Left' };
+      const labels = { waiting:'Waiting', called:'Called', 'with_practitioner':'With Practitioner', stepped_away:'Stepped Away', completed:'Completed', left:'Left', not_completed:'Not Completed' };
       card.innerHTML =
         '<span class="time">' + time + '</span> — ' +
         '<span class="who">' + patientName + ' (walk-in, checked in)</span>' +
+        '<span class="loc">' + (a.practitioners ? 'With ' + a.practitioners.name : 'Practitioner not assigned') + '</span>' +
         '<span class="status ' + cssStatus + '">Walk-in — ' + (labels[a.status] || a.status) + '</span>';
       card.addEventListener('click', () => { showScreen('screen-queue'); loadQueue(); });
     } else {
@@ -718,7 +838,7 @@ async function renderDetail(){
   $('#detail-back').textContent = backLabels[detailReturnScreen] || "Back to Today's Schedule";
   const { data: a, error } = await db
     .from('appointments')
-    .select('id, appointment_date, appointment_time, status, reason, practitioner_id, location_id, patient_id, patients(first_name, surname, email, mobile_number), practitioners(name, appointment_duration_minutes), locations(name)')
+    .select('id, appointment_date, appointment_time, status, reason, practitioner_id, location_id, patient_id, patients(first_name, surname, email, mobile_number), practitioners(name, appointment_duration_minutes, queue_enabled), locations(name)')
     .eq('id', currentApptId).single();
 
   if(error || !a){
@@ -762,7 +882,7 @@ async function renderDetail(){
     row.appendChild(btn);
   };
   if(a.status === 'booked'){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
-  if(a.status === 'booked'){ addAction('Check in to queue', () => checkInToQueue(a)); }
+  if(a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in to queue', () => checkInToQueue(a)); }
   if(a.status === 'booked'){ addAction('Mark as no show', () => confirmNoShow(patientName), true); }
   if(a.status === 'arrived'){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
   if(a.status === 'with-practitioner'){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
@@ -1124,6 +1244,7 @@ $('#show-all-toggle').addEventListener('click', () => {
 });
 
 $('#logout-btn').addEventListener('click', async () => {
+  if(receptionRealtimeChannel){ await db.removeChannel(receptionRealtimeChannel); receptionRealtimeChannel = null; }
   await db.auth.signOut();
   staffPracticeId = null;
   staffLocationId = null;
@@ -1699,18 +1820,53 @@ async function renderPsResults(prId){
   results.appendChild(h3);
   if(!data || data.length === 0){
     const p = document.createElement('p'); p.className = 'no-appts'; p.textContent = 'No appointments scheduled today.';
-    results.appendChild(p); return;
+    results.appendChild(p);
+  } else {
+    const list = document.createElement('ul'); list.className = 'appt-list';
+    data.forEach(a => {
+      const patientName = a.patients ? (a.patients.first_name + ' ' + a.patients.surname) : 'Unknown patient';
+      const li = document.createElement('li');
+      const card = document.createElement('button'); card.type = 'button'; card.className = 'appt-card';
+      card.innerHTML = '<span class="time">' + formatTime(a.appointment_time) + '</span> — <span class="who">' + patientName + '</span><span class="status ' + a.status + '">' + statusLabel(a.status) + '</span>';
+      card.addEventListener('click', () => openDetail(a.id, 'ps'));
+      li.appendChild(card); list.appendChild(li);
+    });
+    results.appendChild(list);
   }
-  const list = document.createElement('ul'); list.className = 'appt-list';
-  data.forEach(a => {
-    const patientName = a.patients ? (a.patients.first_name + ' ' + a.patients.surname) : 'Unknown patient';
-    const li = document.createElement('li');
-    const card = document.createElement('button'); card.type = 'button'; card.className = 'appt-card';
-    card.innerHTML = '<span class="time">' + formatTime(a.appointment_time) + '</span> — <span class="who">' + patientName + '</span><span class="status ' + a.status + '">' + statusLabel(a.status) + '</span>';
-    card.addEventListener('click', () => openDetail(a.id, 'ps'));
-    li.appendChild(card); list.appendChild(li);
-  });
-  results.appendChild(list);
+
+  const { start, end } = localDayBounds();
+  let walkinQuery = db.from('queue_entries')
+    .select('id, status, checked_in_at, patients(first_name, surname)')
+    .eq('practice_id', staffPracticeId).eq('practitioner_id', prId)
+    .eq('is_walk_in', true).is('appointment_id', null)
+    .in('status', ['waiting', 'called', 'with_practitioner', 'stepped_away'])
+    .gte('checked_in_at', start).lt('checked_in_at', end)
+    .order('checked_in_at', { ascending:true });
+  if(staffLocationId) walkinQuery = walkinQuery.eq('location_id', staffLocationId);
+  const { data: walkins, error: walkinError } = await walkinQuery;
+  if(walkinError){
+    showError('We could not load queue-only walk-ins for this practitioner. Technical detail: ' + walkinError.message);
+    return;
+  }
+  const walkinHeading = document.createElement('h3');
+  walkinHeading.textContent = 'Walk-ins added directly to the queue';
+  results.appendChild(walkinHeading);
+  if(!walkins || walkins.length === 0){
+    const p = document.createElement('p'); p.className = 'no-appts'; p.textContent = 'No queue-only walk-ins for this practitioner today.';
+    results.appendChild(p);
+  } else {
+    const list = document.createElement('ul'); list.className = 'appt-list';
+    const labels = { waiting:'Waiting', called:'Called', with_practitioner:'With Practitioner', stepped_away:'Stepped Away' };
+    walkins.forEach(entry => {
+      const patientName = entry.patients ? entry.patients.first_name + ' ' + entry.patients.surname : 'Unknown patient';
+      const li = document.createElement('li');
+      const card = document.createElement('div'); card.className = 'appt-card';
+      const time = new Date(entry.checked_in_at).toLocaleTimeString('en-ZA', { hour:'2-digit', minute:'2-digit' });
+      card.innerHTML = '<span class="time">' + time + '</span> — <span class="who">' + patientName + ' (walk-in)</span><span class="status waiting">Walk-in — ' + (labels[entry.status] || entry.status) + '</span>';
+      li.appendChild(card); list.appendChild(li);
+    });
+    results.appendChild(list);
+  }
 }
 
 $('#loc-nav-btn').addEventListener('click', () => { openLocationsFlow(); });
@@ -1843,8 +1999,58 @@ async function renderEndOfDay(){
     statGrid.appendChild(box);
   });
 
+  await renderNotCompletedQueue();
   await renderEodTomorrow();
 }
+
+async function renderNotCompletedQueue(){
+  const wrap = $('#eod-not-completed');
+  wrap.innerHTML = '<p class="loading-text">Loading not completed queue entries...</p>';
+  let query = db.from('queue_entries')
+    .select('id, status_before_end_of_day, checked_in_at, patients(first_name, surname), practitioners(name)')
+    .eq('practice_id', staffPracticeId).eq('status', 'not_completed')
+    .order('checked_in_at', { ascending:false }).limit(50);
+  if(staffLocationId) query = query.eq('location_id', staffLocationId);
+  const { data, error } = await query;
+  if(error){
+    wrap.innerHTML = '';
+    showError('We could not load the Not Completed list. Technical detail: ' + error.message);
+    return;
+  }
+  wrap.innerHTML = '';
+  if(!data || data.length === 0){
+    const p = document.createElement('p'); p.className = 'no-appts';
+    p.textContent = 'No unfinished queue entries have been closed yet.';
+    wrap.appendChild(p);
+    return;
+  }
+  data.forEach(entry => {
+    const name = entry.patients ? entry.patients.first_name + ' ' + entry.patients.surname : 'Unknown patient';
+    const practitioner = entry.practitioners ? entry.practitioners.name : 'Practitioner not assigned';
+    const card = document.createElement('div'); card.className = 'appt-card';
+    const when = new Date(entry.checked_in_at).toLocaleString('en-ZA', { weekday:'short', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+    card.textContent = name + ' — ' + practitioner + ' — ' + when + ' — Not completed (was ' + (entry.status_before_end_of_day || 'in queue') + ')';
+    wrap.appendChild(card);
+  });
+}
+
+async function endDayAndClearQueue(){
+  if(!window.confirm('End the day and clear the active queue? Unfinished entries will move to Not Completed. Appointment records will be kept.')) return;
+  clearError();
+  const { start, end } = localDayBounds();
+  const { data, error } = await db.rpc('archive_queue_entries_for_period', {
+    p_start: start, p_end: end, p_location_id: staffLocationId || null
+  });
+  if(error){
+    showError('We could not end the day and clear the queue. Technical detail: ' + error.message);
+    return;
+  }
+  $('#eod-action-area').textContent = (data || 0) + ' unfinished queue entr' + ((data || 0) === 1 ? 'y' : 'ies') + ' moved to Not Completed. Appointment records were kept.';
+  announce((data || 0) + ' unfinished queue entries moved to Not Completed. The active queue has been cleared.');
+  await renderNotCompletedQueue();
+}
+
+$('#eod-clear-queue-btn').addEventListener('click', endDayAndClearQueue);
 
 async function renderEodTomorrow(){
   const wrap = $('#eod-tomorrow');
@@ -2020,10 +2226,12 @@ async function openWalkinQueueFlow(){
   $('#wq-selected-patient').hidden = true;
   $('#wq-new-patient-form').hidden = true;
   wqState.patient = null;
+  wqState.practitionerId = null;
 
   if(staffLocationId){
     wqState.locationId = staffLocationId;
     $('#wq-location-area').hidden = true;
+    await loadWalkinPractitioners();
   } else {
     $('#wq-location-area').hidden = false;
     const select = $('#wq-location-select');
@@ -2036,7 +2244,79 @@ async function openWalkinQueueFlow(){
       select.appendChild(opt);
     });
     wqState.locationId = locs && locs.length > 0 ? locs[0].id : null;
-    select.onchange = () => { wqState.locationId = select.value; };
+    select.onchange = async () => { wqState.locationId = select.value; await loadWalkinPractitioners(); };
+    if(wqState.locationId) await loadWalkinPractitioners();
+  }
+}
+
+async function loadWalkinPractitioners(){
+  const select = $('#wq-practitioner-select');
+  const help = $('#wq-practitioner-help');
+  select.innerHTML = '';
+  select.disabled = true;
+  wqState.practitionerId = null;
+  if(!wqState.locationId){
+    help.textContent = 'Choose a location first.';
+    return;
+  }
+
+  const { data: practitioners, error } = await db
+    .from('practitioners').select('id, name, role')
+    .eq('practice_id', staffPracticeId).eq('location_id', wqState.locationId)
+    .eq('is_active', true).eq('is_available', true).eq('queue_enabled', true)
+    .order('name', { ascending:true });
+  if(error){
+    showError('We could not load practitioners right now. Technical detail: ' + error.message);
+    help.textContent = 'Practitioner list could not be loaded.';
+    return;
+  }
+
+  const candidates = practitioners || [];
+  if(candidates.length === 0){
+    help.textContent = 'No active practitioners are set up at this location.';
+    showError('No practitioner is available for this location. Please check the practice schedule.');
+    return;
+  }
+
+  const todayDow = new Date().getDay();
+  const ids = candidates.map(p => p.id);
+  const { data: availability, error: availabilityError } = await db
+    .from('practitioner_availability').select('practitioner_id')
+    .in('practitioner_id', ids).eq('day_of_week', todayDow);
+  if(availabilityError){
+    showError('We could not check today\'s practitioner availability. Technical detail: ' + availabilityError.message);
+    return;
+  }
+  const workingIds = new Set((availability || []).map(row => row.practitioner_id));
+  const working = candidates.filter(p => workingIds.has(p.id));
+
+  if(working.length === 0){
+    help.textContent = 'No practitioners are scheduled to work at this location today.';
+    showError('No practitioner is scheduled to work at this location today.');
+    return;
+  }
+
+  working.forEach(pr => {
+    const opt = document.createElement('option');
+    opt.value = pr.id;
+    opt.textContent = pr.name + ' — ' + pr.role;
+    select.appendChild(opt);
+  });
+  wqState.practitionerId = working[0].id;
+  select.value = wqState.practitionerId;
+  if(working.length === 1){
+    select.disabled = true;
+    help.textContent = 'Only one practitioner is scheduled here today: ' + working[0].name + '.';
+  } else {
+    const choose = document.createElement('option');
+    choose.value = '';
+    choose.textContent = 'Choose a practitioner';
+    select.insertBefore(choose, select.firstChild);
+    select.value = '';
+    wqState.practitionerId = null;
+    select.disabled = false;
+    help.textContent = 'Choose which available practitioner will see this walk-in.';
+    select.onchange = () => { wqState.practitionerId = select.value || null; };
   }
 }
 
@@ -2125,6 +2405,11 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
     showError('Please choose a location before adding this patient to the queue.');
     return;
   }
+  if(!wqState.practitionerId){
+    showError('Please choose a practitioner before adding this patient to the queue.');
+    $('#wq-practitioner-select').focus();
+    return;
+  }
   const btn = $('#wq-checkin-btn');
   btn.disabled = true; btn.textContent = 'Adding...';
 
@@ -2162,13 +2447,13 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
   let error;
   if(earlierEntry){
     ({ error } = await db.from('queue_entries')
-      .update({ status: 'waiting', checked_in_at: new Date().toISOString(), token_hash: tokenHash, expires_at: expiresAt.toISOString() })
+      .update({ status: 'waiting', practitioner_id: wqState.practitionerId, checked_in_at: new Date().toISOString(), token_hash: tokenHash, expires_at: expiresAt.toISOString() })
       .eq('id', earlierEntry.id));
   } else {
     ({ error } = await db.from('queue_entries').insert({
       practice_id: staffPracticeId,
       location_id: wqState.locationId,
-      practitioner_id: null,
+      practitioner_id: wqState.practitionerId,
       appointment_id: null,
       patient_id: patientId,
       is_walk_in: true,
@@ -2199,6 +2484,14 @@ $('#queue-nav-btn').addEventListener('click', () => { showScreen('screen-queue')
 
 async function loadQueue(){
   clearError();
+  const enabledIds = await refreshQueueAvailability();
+  if(enabledIds.length === 0){
+    window.__queueEntries = [];
+    ['queue-with-practitioner','queue-called','queue-waiting','queue-stepped-away','queue-left'].forEach(id => {
+      $('#' + id).innerHTML = '<p class="no-appts">No practitioners at this location currently use the waiting-room queue.</p>';
+    });
+    return;
+  }
   ['queue-with-practitioner','queue-called','queue-waiting','queue-stepped-away','queue-left'].forEach(id => {
     $('#' + id).innerHTML = '<p class="loading-text">Loading...</p>';
   });
@@ -2206,10 +2499,13 @@ async function loadQueue(){
 
   let query = db
     .from('queue_entries')
-    .select('id, status, is_walk_in, checked_in_at, appointment_id, patient_id, patients(first_name, surname), appointments(appointment_time)')
+    .select('id, status, is_walk_in, checked_in_at, appointment_id, patient_id, practitioner_id, patients(first_name, surname), appointments(appointment_time)')
     .eq('practice_id', staffPracticeId)
     .in('status', ['waiting', 'called', 'with_practitioner', 'stepped_away', 'left']);
+  const { start: queueDayStart, end: queueDayEnd } = localDayBounds();
+  query = query.gte('checked_in_at', queueDayStart).lt('checked_in_at', queueDayEnd);
   if(staffLocationId) query = query.eq('location_id', staffLocationId);
+  query = query.in('practitioner_id', enabledIds);
   const { data, error } = await query;
 
   if(error){
@@ -2217,17 +2513,13 @@ async function loadQueue(){
     return;
   }
 
-  const entries = (data || []).map(e => {
-    const today = new Date();
-    let sortKey;
-    if(e.appointments && e.appointments.appointment_time){
-      const [h, m] = e.appointments.appointment_time.split(':').map(Number);
-      sortKey = new Date(today.getFullYear(), today.getMonth(), today.getDate(), h, m).getTime();
-    } else {
-      sortKey = new Date(e.checked_in_at).getTime();
-    }
-    return { ...e, sortKey, patientName: e.patients ? (e.patients.first_name + ' ' + e.patients.surname) : 'Unknown patient' };
-  });
+  const entries = (data || []).map(e => ({
+    ...e,
+    // Queue order is FIFO by actual check-in time. A newly added walk-in
+    // must not jump ahead of people who are already waiting.
+    sortKey: e.checked_in_at,
+    patientName: e.patients ? (e.patients.first_name + ' ' + e.patients.surname) : 'Unknown patient'
+  }));
 
   window.__queueEntries = entries;
   renderQueue();
@@ -2237,7 +2529,7 @@ function renderQueue(){
   const entries = window.__queueEntries || [];
   const withPractitioner = entries.filter(e => e.status === 'with_practitioner');
   const called = entries.filter(e => e.status === 'called');
-  const waiting = entries.filter(e => e.status === 'waiting').sort((a,b) => a.sortKey - b.sortKey);
+  const waiting = entries.filter(e => e.status === 'waiting').sort((a,b) => a.sortKey.localeCompare(b.sortKey) || a.id.localeCompare(b.id));
   const steppedAway = entries.filter(e => e.status === 'stepped_away');
   const left = entries.filter(e => e.status === 'left');
   const calculatedNextId = waiting.length > 0 ? waiting[0].id : null;
