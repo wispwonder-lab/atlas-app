@@ -167,12 +167,6 @@
     <h2 id="today-heading" tabindex="-1">Today's Schedule</h2>
     <p class="instruction" id="today-date"></p>
     <div class="summary-line" id="summary-line"></div>
-    <div class="stat-grid" id="live-queue-summary" aria-label="Live queue summary">
-      <div class="stat-box"><span class="stat-number" id="queue-summary-waiting">—</span><span class="stat-label">Waiting</span></div>
-      <div class="stat-box"><span class="stat-number" id="queue-summary-consulting">—</span><span class="stat-label">In consultation</span></div>
-      <div class="stat-box"><span class="stat-number" id="queue-summary-completed">—</span><span class="stat-label">Completed</span></div>
-    </div>
-    <button type="button" class="small-btn" id="queue-summary-open-btn">Open full queue</button>
 
     <div class="top-row" style="margin-top:var(--s3);">
       <h3 style="margin:0;">Appointments</h3>
@@ -666,8 +660,6 @@ async function refreshQueueAvailability(){
     queueEnabledPractitionerIds = [];
     $('#wq-nav-btn').hidden = true;
     $('#queue-nav-btn').hidden = true;
-    $('#live-queue-summary').hidden = true;
-    $('#queue-summary-open-btn').hidden = true;
     showError('We could not load practitioner queue settings. Queue controls are temporarily unavailable.');
     return [];
   }
@@ -675,8 +667,6 @@ async function refreshQueueAvailability(){
   const enabled = queueEnabledPractitionerIds.length > 0;
   $('#wq-nav-btn').hidden = !enabled;
   $('#queue-nav-btn').hidden = !enabled;
-  $('#live-queue-summary').hidden = !enabled;
-  $('#queue-summary-open-btn').hidden = !enabled;
   return queueEnabledPractitionerIds;
 }
 
@@ -727,36 +717,7 @@ async function loadToday(){
 
   todaysAppointments = [...(data || []), ...walkInEntries].sort((a,b) => (a.appointment_time || '').localeCompare(b.appointment_time || ''));
   renderToday();
-  await renderLiveQueueSummary();
 }
-
-async function renderLiveQueueSummary(){
-  const enabledIds = await refreshQueueAvailability();
-  if(enabledIds.length === 0) return;
-  const { start, end } = localDayBounds();
-  let query = db.from('queue_entries').select('status')
-    .eq('practice_id', staffPracticeId)
-    .gte('checked_in_at', start).lt('checked_in_at', end)
-    .in('status', ['waiting', 'called', 'stepped_away', 'with_practitioner', 'completed']);
-  if(staffLocationId) query = query.eq('location_id', staffLocationId);
-  query = query.in('practitioner_id', enabledIds);
-  const { data, error } = await query;
-  if(error){
-    $('#queue-summary-waiting').textContent = '—';
-    $('#queue-summary-consulting').textContent = '—';
-    $('#queue-summary-completed').textContent = '—';
-    return;
-  }
-  const entries = data || [];
-  $('#queue-summary-waiting').textContent = entries.filter(e => ['waiting','called','stepped_away'].includes(e.status)).length;
-  $('#queue-summary-consulting').textContent = entries.filter(e => e.status === 'with_practitioner').length;
-  $('#queue-summary-completed').textContent = entries.filter(e => e.status === 'completed').length;
-}
-
-$('#queue-summary-open-btn').addEventListener('click', () => {
-  showScreen('screen-queue');
-  loadQueue();
-});
 
 function renderToday(){
   const finishedQueueStatuses = ['completed','left','not_completed'];
