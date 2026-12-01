@@ -117,7 +117,7 @@
       </div>
       <div class="field">
         <label for="email">Email</label>
-        <input type="text" id="email" autocomplete="email">
+        <input type="text" id="email" autocomplete="email" autocapitalize="none" autocorrect="off" inputmode="email" spellcheck="false">
         <div class="error-text" id="email-error" hidden></div>
       </div>
       <div class="field">
@@ -520,7 +520,7 @@ $('#details-form').addEventListener('submit', (e) => {
   }
   state.name = $('#first-name').value.trim();
   state.surname = $('#surname').value.trim();
-  state.email = $('#email').value.trim();
+  state.email = $('#email').value.trim().toLowerCase();
   state.mobile = $('#mobile').value.trim();
   state.dobISO = getDobISO();
   state.dobLabel = getDobLabel();
