@@ -227,7 +227,7 @@
       </div>
       <div class="field">
         <label for="book-email">Email</label>
-        <input type="text" id="book-email" autocomplete="email">
+        <input type="text" id="book-email" autocomplete="email" autocapitalize="none" autocorrect="off" inputmode="email" spellcheck="false">
         <div class="error-text" id="book-email-error" hidden></div>
       </div>
       <div class="field">
@@ -300,6 +300,15 @@ function showError(msg){
   announce(msg);
 }
 function clearError(){ $('#error-area').innerHTML = ''; }
+
+async function sendPractitionerBookingConfirmation(appointmentId){
+  try {
+    await fetch('https://atlas-backend-test-five.vercel.app/api/send-booking-confirmation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appointmentId })
+    });
+  } catch (err) { console.error('Could not request the booking confirmation email.', err); }
+}
 
 function formatDateISO(d){
   const y = d.getFullYear();
@@ -856,7 +865,7 @@ $('#book-new-patient-form').addEventListener('submit', (e) => {
   bookState.patient = {
     id: null,
     firstName: $('#book-first-name').value.trim(), surname: $('#book-surname').value.trim(),
-    email: $('#book-email').value.trim(), mobile: $('#book-mobile').value.trim()
+    email: $('#book-email').value.trim().toLowerCase(), mobile: $('#book-mobile').value.trim()
   };
   bookState.patient.name = bookState.patient.firstName + ' ' + bookState.patient.surname;
   $('#book-new-patient-form').hidden = true;
@@ -876,7 +885,7 @@ $('#book-confirm-btn').addEventListener('click', async () => {
     const { data: newPatient, error: patientErr } = await db
       .from('patients').insert({
         practice_id: myPractice_id, first_name: bookState.patient.firstName, surname: bookState.patient.surname,
-        email: bookState.patient.email, mobile_number: bookState.patient.mobile
+        email: bookState.patient.email.trim().toLowerCase(), mobile_number: bookState.patient.mobile
       }).select('id').single();
     if(patientErr){
       showError('We could not save the patient\'s details right now. Technical detail: ' + patientErr.message);
@@ -906,6 +915,7 @@ $('#book-confirm-btn').addEventListener('click', async () => {
   }
 
   await db.from('appointment_timeline').insert({ appointment_id: appt.id, event_text: 'Booked by reception' });
+  await sendPractitionerBookingConfirmation(appt.id);
 
   showScreen('screen-book-confirm');
   const text = bookState.patient.name + ' — ' + bookState.practitioner.name + ', ' + bookState.dateLabel + ' at ' + bookState.time + '.';
