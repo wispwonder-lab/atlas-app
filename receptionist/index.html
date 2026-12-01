@@ -223,7 +223,7 @@
       </div>
       <div class="field">
         <label for="book-email">Email</label>
-        <input type="text" id="book-email" autocomplete="email">
+        <input type="text" id="book-email" autocomplete="email" autocapitalize="none" autocorrect="off" inputmode="email" spellcheck="false">
         <div class="error-text" id="book-email-error" hidden></div>
       </div>
       <div class="field">
@@ -296,7 +296,7 @@
       </div>
       <div class="field">
         <label for="em-email">Email</label>
-        <input type="text" id="em-email" autocomplete="email">
+        <input type="text" id="em-email" autocomplete="email" autocapitalize="none" autocorrect="off" inputmode="email" spellcheck="false">
         <div class="error-text" id="em-email-error" hidden></div>
       </div>
       <div class="field">
@@ -382,7 +382,7 @@
       </div>
       <div class="field">
         <label for="wq-email">Email</label>
-        <input type="text" id="wq-email" autocomplete="email">
+        <input type="text" id="wq-email" autocomplete="email" autocapitalize="none" autocorrect="off" inputmode="email" spellcheck="false">
         <div class="error-text" id="wq-email-error" hidden></div>
       </div>
       <div class="field">
@@ -528,6 +528,16 @@ function showError(msg){
   announce(msg);
 }
 function clearError(){ $('#error-area').innerHTML = ''; }
+
+async function sendReceptionBookingConfirmation(appointmentId){
+  // The appointment is already saved; email failure must not undo it.
+  try {
+    await fetch('https://atlas-backend-test-five.vercel.app/api/send-booking-confirmation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appointmentId })
+    });
+  } catch (err) { console.error('Could not request the booking confirmation email.', err); }
+}
 
 function formatDateISO(d){
   const y = d.getFullYear();
@@ -1411,7 +1421,7 @@ $('#book-new-patient-form').addEventListener('submit', (e) => {
   bookState.patient = {
     id: null,
     firstName: $('#book-first-name').value.trim(), surname: $('#book-surname').value.trim(),
-    email: $('#book-email').value.trim(), mobile: $('#book-mobile').value.trim()
+    email: $('#book-email').value.trim().toLowerCase(), mobile: $('#book-mobile').value.trim()
   };
   bookState.patient.name = bookState.patient.firstName + ' ' + bookState.patient.surname;
   $('#book-new-patient-form').hidden = true;
@@ -1431,7 +1441,7 @@ $('#book-confirm-btn').addEventListener('click', async () => {
     const { data: newPatient, error: patientErr } = await db
       .from('patients').insert({
         practice_id: staffPracticeId, first_name: bookState.patient.firstName, surname: bookState.patient.surname,
-        email: bookState.patient.email, mobile_number: bookState.patient.mobile
+        email: bookState.patient.email.trim().toLowerCase(), mobile_number: bookState.patient.mobile
       }).select('id').single();
     if(patientErr){
       showError('We could not save the patient\'s details right now. Technical detail: ' + patientErr.message);
@@ -1461,6 +1471,7 @@ $('#book-confirm-btn').addEventListener('click', async () => {
   }
 
   await db.from('appointment_timeline').insert({ appointment_id: appt.id, event_text: 'Booked by reception' });
+  await sendReceptionBookingConfirmation(appt.id);
 
   showScreen('screen-book-confirm');
   const text = bookState.patient.name + ' — ' + bookState.practitioner.name + ', ' + bookState.dateLabel + ' at ' + bookState.time + '.';
@@ -1629,7 +1640,7 @@ $('#em-new-patient-form').addEventListener('submit', (e) => {
   emState.patient = {
     id: null,
     firstName: $('#em-first-name').value.trim(), surname: $('#em-surname').value.trim(),
-    email: $('#em-email').value.trim(), mobile: $('#em-mobile').value.trim()
+    email: $('#em-email').value.trim().toLowerCase(), mobile: $('#em-mobile').value.trim()
   };
   emState.patient.name = emState.patient.firstName + ' ' + emState.patient.surname;
   $('#em-new-patient-form').hidden = true;
@@ -1698,7 +1709,7 @@ async function performEmergencyBooking(wasClash){
     const { data: newPatient, error: patientErr } = await db
       .from('patients').insert({
         practice_id: staffPracticeId, first_name: emState.patient.firstName, surname: emState.patient.surname,
-        email: emState.patient.email, mobile_number: emState.patient.mobile
+        email: emState.patient.email.trim().toLowerCase(), mobile_number: emState.patient.mobile
       }).select('id').single();
     if(patientErr){
       showError('We could not save the patient\'s details right now. Technical detail: ' + patientErr.message);
@@ -1724,6 +1735,7 @@ async function performEmergencyBooking(wasClash){
     ? 'Fitted in as an emergency/walk-in, alongside an existing appointment. Reason: ' + emState.reason
     : 'Fitted in as an emergency/walk-in. Reason: ' + emState.reason;
   await db.from('appointment_timeline').insert({ appointment_id: appt.id, event_text: timelineNote });
+  await sendReceptionBookingConfirmation(appt.id);
 
   showScreen('screen-em-done');
   const text = emState.patient.name + ' — ' + emState.practitioner.name + ', today at ' + emState.time + '.';
@@ -2352,7 +2364,7 @@ $('#wq-new-patient-form').addEventListener('submit', (e) => {
   wqState.patient = {
     id: null,
     firstName: $('#wq-first-name').value.trim(), surname: $('#wq-surname').value.trim(),
-    email: $('#wq-email').value.trim(), mobile: $('#wq-mobile').value.trim()
+    email: $('#wq-email').value.trim().toLowerCase(), mobile: $('#wq-mobile').value.trim()
   };
   wqState.patient.name = wqState.patient.firstName + ' ' + wqState.patient.surname;
   $('#wq-new-patient-form').hidden = true;
@@ -2379,7 +2391,7 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
     const { data: newPatient, error: patientErr } = await db
       .from('patients').insert({
         practice_id: staffPracticeId, first_name: wqState.patient.firstName, surname: wqState.patient.surname,
-        email: wqState.patient.email, mobile_number: wqState.patient.mobile
+        email: wqState.patient.email.trim().toLowerCase(), mobile_number: wqState.patient.mobile
       }).select('id').single();
     if(patientErr){
       btn.disabled = false; btn.textContent = 'Add to queue';
