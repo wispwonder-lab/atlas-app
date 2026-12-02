@@ -1024,7 +1024,7 @@ async function renderDetail(){
   if((a.status === 'booked' || a.status === 'arrived') && !hasReceptionStaff){
     addAction(area, 'Mark as no show', () => confirmSoloNoShow(patientName), true);
   }
-  if(a.status === 'booked' && !soloMode && !receptionUnavailable){
+  if(!isFutureAppointment && a.status === 'booked' && !soloMode && !receptionUnavailable){
     const p = document.createElement('p');
     p.className = 'instruction';
     p.textContent = 'Reception will check this patient in when they arrive.';
