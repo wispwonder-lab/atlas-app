@@ -1022,12 +1022,16 @@ async function sha256Hex(text){
 
 async function checkInToQueue(a){
   clearError();
+  if(isFutureAppointmentDate(a.appointment_date)){
+    showError('This appointment is on a future date. The patient can be checked in on the day.');
+    return;
+  }
   const rawToken = crypto.randomUUID().replace(/-/g,'') + crypto.randomUUID().replace(/-/g,'');
   const tokenHash = await sha256Hex(rawToken);
   const today = new Date();
   const expiresAt = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59);
 
-  const { error } = await db.from('queue_entries').insert({
+  const { data: queueEntry, error } = await db.from('queue_entries').insert({
     practice_id: staffPracticeId,
     location_id: a.location_id,
     practitioner_id: a.practitioner_id,
@@ -1036,7 +1040,7 @@ async function checkInToQueue(a){
     is_walk_in: false,
     token_hash: tokenHash,
     expires_at: expiresAt.toISOString()
-  });
+  }).select('id').single();
 
   if(error){
     if(error.code === '23505'){
@@ -1048,7 +1052,10 @@ async function checkInToQueue(a){
   }
 
   const updated = await updateStatus('arrived', 'Checked in to queue');
-  if(!updated) return;
+  if(!updated){
+    await db.from('queue_entries').delete().eq('id', queueEntry.id);
+    return;
+  }
   showQueueLink(rawToken);
 }
 
