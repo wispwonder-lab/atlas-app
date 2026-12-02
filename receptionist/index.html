@@ -548,6 +548,26 @@ function formatDateISO(d){
 function formatDateLabel(d){
   return d.toLocaleDateString('en-ZA', { weekday:'long', day:'2-digit', month:'long' });
 }
+
+function getJohannesburgTodayISO(){
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Africa/Johannesburg', year:'numeric', month:'2-digit', day:'2-digit'
+  }).formatToParts(new Date());
+  const part = type => parts.find(p => p.type === type).value;
+  return part('year') + '-' + part('month') + '-' + part('day');
+}
+function isFutureAppointmentDate(dateStr){
+  return !!dateStr && dateStr > getJohannesburgTodayISO();
+}
+function formatAppointmentDateLabel(dateStr){
+  const date = new Date(dateStr + 'T12:00:00Z');
+  return new Intl.DateTimeFormat('en-ZA', {
+    timeZone:'Africa/Johannesburg', weekday:'long', day:'numeric', month:'long'
+  }).format(date);
+}
+function futureAppointmentCheckInMessage(dateStr){
+  return 'This appointment is on ' + formatAppointmentDateLabel(dateStr) + '. You can check the patient in on the day.';
+}
 function statusLabel(s){
   const labels = { booked:'Booked', arrived:'Arrived', 'with-practitioner':'With Practitioner', completed:'Completed', cancelled:'Cancelled', 'no-show':'No Show' };
   return labels[s] || s;
@@ -852,11 +872,18 @@ async function renderDetail(){
     btn.addEventListener('click', fn);
     row.appendChild(btn);
   };
-  if(a.status === 'booked'){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
-  if(a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in to queue', () => checkInToQueue(a)); }
+  const isFutureAppointment = isFutureAppointmentDate(a.appointment_date);
+  if(!isFutureAppointment && a.status === 'booked'){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
+  if(!isFutureAppointment && a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in to queue', () => checkInToQueue(a)); }
   if(a.status === 'booked'){ addAction('Mark as no show', () => confirmNoShow(patientName), true); }
-  if(a.status === 'arrived'){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
-  if(a.status === 'with-practitioner'){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
+  if(!isFutureAppointment && a.status === 'arrived'){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
+  if(!isFutureAppointment && a.status === 'with-practitioner'){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
+  if(isFutureAppointment && ['booked','arrived','with-practitioner'].includes(a.status)){
+    const message = document.createElement('p');
+    message.className = 'instruction';
+    message.textContent = futureAppointmentCheckInMessage(a.appointment_date);
+    row.appendChild(message);
+  }
   if(a.status === 'booked' || a.status === 'arrived'){
     addAction('Reschedule', () => openReschedule(a));
     addAction('Cancel appointment', () => confirmCancel(patientName, a), true);
@@ -871,7 +898,11 @@ async function updateStatus(newStatus, eventText){
   const { error: updateErr } = await db
     .from('appointments').update({ status: newStatus }).eq('id', currentApptId);
   if(updateErr){
-    showError('We could not update this appointment right now. Technical detail: ' + updateErr.message);
+    if(updateErr.message && updateErr.message.includes('This appointment is on a future date')){
+      showError('This appointment is on a future date. The patient can be checked in on the day.');
+    } else {
+      showError('We could not update this appointment right now. Technical detail: ' + updateErr.message);
+    }
     return false;
   }
   await db.from('appointment_timeline').insert({ appointment_id: currentApptId, event_text: eventText });
@@ -1016,7 +1047,8 @@ async function checkInToQueue(a){
     return;
   }
 
-  await updateStatus('arrived', 'Checked in to queue');
+  const updated = await updateStatus('arrived', 'Checked in to queue');
+  if(!updated) return;
   showQueueLink(rawToken);
 }
 
