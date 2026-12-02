@@ -1021,7 +1021,7 @@ async function renderDetail(){
   if((a.status === 'booked' || a.status === 'arrived') && !hasReceptionStaff){
     addAction(area, 'Cancel appointment', () => confirmSoloCancel(patientName), true);
   }
-  if((a.status === 'booked' || a.status === 'arrived') && !hasReceptionStaff){
+  if(!isFutureAppointment && (a.status === 'booked' || a.status === 'arrived') && !hasReceptionStaff){
     addAction(area, 'Mark as no show', () => confirmSoloNoShow(patientName), true);
   }
   if(!isFutureAppointment && a.status === 'booked' && !soloMode && !receptionUnavailable){
