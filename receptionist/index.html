@@ -875,7 +875,7 @@ async function renderDetail(){
   const isFutureAppointment = isFutureAppointmentDate(a.appointment_date);
   if(!isFutureAppointment && a.status === 'booked'){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
   if(!isFutureAppointment && a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in to queue', () => checkInToQueue(a)); }
-  if(a.status === 'booked'){ addAction('Mark as no show', () => confirmNoShow(patientName), true); }
+  if(!isFutureAppointment && a.status === 'booked'){ addAction('Mark as no show', () => confirmNoShow(patientName), true); }
   if(!isFutureAppointment && a.status === 'arrived'){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
   if(!isFutureAppointment && a.status === 'with-practitioner'){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
   if(isFutureAppointment && ['booked','arrived','with-practitioner'].includes(a.status)){
