@@ -167,6 +167,7 @@
     <h2 id="today-heading" tabindex="-1">Today's Schedule</h2>
     <p class="instruction" id="today-date"></p>
     <div class="summary-line" id="summary-line"></div>
+    <div id="schedule-feedback" aria-live="polite"></div>
 
     <div class="field" style="margin-top:var(--s3);">
       <label for="today-practitioner-select">Practitioner</label>
@@ -796,6 +797,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     const name=a.patients?a.patients.first_name+' '+a.patients.surname:'Unknown patient';
     const time=a.isWalkInQueueEntry?new Date(a.checked_in_at).toLocaleTimeString('en-ZA',{hour:'2-digit',minute:'2-digit'}):formatTime(a.appointment_time);
     const st=scheduleStatus(a),li=document.createElement('li'),card=document.createElement('div');
+    li.id='schedule-row-'+a.id;
     card.className='appt-card';card.setAttribute('role','group');
     card.setAttribute('aria-label',name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st));
     const line=document.createElement('p');line.textContent=name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st)+(a.isWalkInQueueEntry?', walk-in':'');card.appendChild(line);
@@ -1011,14 +1013,17 @@ async function checkInToQueue(a){
   const {error}=await db.rpc('queue_check_in',{p_appointment_id:a.id,p_token_hash:tokenHash,p_expires_at:expiresAt.toISOString()});
   if(error){showError(error.message||'We could not check this patient into the queue.');return;}
   showQueueLink(rawToken);announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' checked in and joined the queue.');await loadToday();
+  const row=document.getElementById('schedule-row-'+a.id);if(row&&row.querySelector('button'))row.querySelector('button').focus();
 }
 
 function showQueueLink(rawToken){
   const link = QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
-  const box = document.createElement('div');
-  box.className = 'confirm-dialog';
-  box.innerHTML = '<p>Share this link with the patient so they can see their own queue status:</p><p style="word-break:break-all;font-family:monospace;font-size:14px;">' + link + '</p>';
-  $('#confirm-area').appendChild(box);
+  const box = document.createElement('div'); box.className='confirm-dialog';
+  const p=document.createElement('p');p.textContent='Share this link with the patient so they can see their own queue status:';
+  const url=document.createElement('p');url.style.wordBreak='break-all';url.style.fontFamily='monospace';url.style.fontSize='14px';url.textContent=link;
+  box.appendChild(p);box.appendChild(url);
+  const target=$('#screen-today').hidden?$('#confirm-area'):$('#schedule-feedback');
+  target.innerHTML='';target.appendChild(box);box.tabIndex=-1;box.focus();
   announce('A queue status link has been created for this patient.');
 }
 
@@ -2522,7 +2527,7 @@ function renderQueueSection(containerId, list, emptyText, calculatedNextId){
     return;
   }
   list.forEach(e => {
-    const card = document.createElement('div'); card.className = 'appt-card'; card.style.marginBottom = 'var(--s1)';
+    const card = document.createElement('div'); card.className = 'appt-card'; card.id='queue-entry-'+e.id; card.tabIndex=-1; card.style.marginBottom = 'var(--s1)';
     const isNext = e.id === calculatedNextId;
     card.innerHTML = '<span class="who">' + queueEntryLabel(e) + (isNext ? ' <strong>(Up next)</strong>' : '') + '</span>';
 
@@ -2600,19 +2605,19 @@ async function callQueueEntry(entry,nextId,reason){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_call',{p_queue_entry_id:entry.id,p_calculated_next_entry_id:nextId,p_override_reason:reason||null});
   if(error){showError(error.message||'We could not call this patient.');return;}
-  announce(entry.patientName+' called in.');await loadQueue();if(!$('#screen-today').hidden)await loadToday();
+  announce(entry.patientName+' called in.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();}else focusQueueEntry(entry);
 }
 async function startConsultation(entry){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_start_consultation',{p_queue_entry_id:entry.id});
   if(error){showError(error.message||'We could not start this consultation.');return;}
-  announce(entry.patientName+' consultation started.');await loadQueue();if(!$('#screen-today').hidden)await loadToday();
+  announce(entry.patientName+' consultation started.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();}else focusQueueEntry(entry);
 }
 async function completeQueueEntry(entry){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_complete',{p_queue_entry_id:entry.id});
   if(error){showError(error.message||'We could not complete this consultation.');return;}
-  announce(entry.patientName+' consultation completed.');await loadQueue();if(!$('#screen-today').hidden)await loadToday();
+  announce(entry.patientName+' consultation completed.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();}else focusQueueEntry(entry);
 }
 
 // A patient who left the queue checks back in from here. Walk-ins go to
@@ -2630,7 +2635,10 @@ async function changeQueueEntryStatus(entry,action){
   const {error}=await db.rpc('queue_change_status',{p_queue_entry_id:entry.id,p_action:action});
   if(error){showError(error.message||'We could not update this queue entry.');return;}
   const labels={step_away:'stepped away',return_to_waiting:'returned to waiting',leave:'left the queue',check_back_in:'checked back in'};
-  announce(entry.patientName+' '+labels[action]+'.');await loadQueue();if(!$('#screen-today').hidden)await loadToday();
+  announce(entry.patientName+' '+labels[action]+'.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();}else focusQueueEntry(entry);
+}
+function focusQueueEntry(entry){const card=document.getElementById('queue-entry-'+entry.id);if(card)card.focus();
+}
 }
 
 checkExistingSession();
