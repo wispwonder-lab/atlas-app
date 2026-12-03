@@ -758,11 +758,12 @@ async function loadToday(){
   if(apptErr){showError('We could not load today\'s schedule right now.');return;}
   const {start,end}=localDayBounds(today);
   const {data:qrows,error:qerr}=await db.from('queue_entries')
-    .select('id,status,checked_in_at,appointment_id,patient_id,practitioner_id,is_walk_in,patients(first_name,surname)')
+    .select('id,status,checked_in_at,appointment_id,patient_id,practitioner_id,is_walk_in,patients(first_name,surname),appointments(appointment_time)')
     .eq('practice_id',staffPracticeId).eq('practitioner_id',selectedTodayPractitionerId).gte('checked_in_at',start).lt('checked_in_at',end)
     .in('status',['waiting','called','with_practitioner','stepped_away','left','completed']);
   if(qerr){showError('We could not load queue details for today.');return;}
-  const byAppt=new Map((qrows||[]).filter(q=>q.appointment_id).map(q=>[q.appointment_id,q]));
+  window.__queueEntries=(qrows||[]).map(q=>({...q,sortKey:q.appointments&&q.appointments.appointment_time?'0-'+q.appointments.appointment_time:'1-'+q.checked_in_at,patientName:q.patients?q.patients.first_name+' '+q.patients.surname:'Unknown patient'}));
+  const byAppt=new Map(window.__queueEntries.filter(q=>q.appointment_id).map(q=>[q.appointment_id,q]));
   const booked=(appts||[]).map(a=>({...a,queueEntry:byAppt.get(a.id)||null}));
   const walkins=(qrows||[]).filter(q=>q.is_walk_in&&!q.appointment_id).map(q=>({
     id:q.id,isWalkInQueueEntry:true,queueEntryId:q.id,appointment_time:q.checked_in_at,checked_in_at:q.checked_in_at,
@@ -781,6 +782,7 @@ function renderToday(){
   const p=todayPractitioners.find(x=>x.id===selectedTodayPractitionerId), queueOn=!!(p&&p.queue_enabled);
   const attention=[],rest=[],finished=[];
   todaysAppointments.forEach(a=>{const st=scheduleStatus(a);if(['waiting','called','with_practitioner'].includes(st))attention.push(a);else if(['completed','cancelled','no-show','left','not_completed'].includes(st))finished.push(a);else rest.push(a);});
+  attention.sort((a,b)=>Number(!!a.isWalkInQueueEntry)-Number(!!b.isWalkInQueueEntry)||String(a.isWalkInQueueEntry?a.checked_in_at:a.appointment_time).localeCompare(String(b.isWalkInQueueEntry?b.checked_in_at:b.appointment_time)));
   $('#summary-line').textContent=(todaysAppointments.length-finished.length)+' active item(s) today.';
   $('#show-all-toggle').textContent=showAllToday?'Hide completed':'Show completed ('+finished.length+')';
   $('#show-all-toggle').setAttribute('aria-pressed',String(showAllToday));
@@ -802,7 +804,11 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     const entry=a.isWalkInQueueEntry?(window.__queueEntries||[]).find(e=>e.id===a.queueEntryId):a.queueEntry;
     if(a.isWalkInQueueEntry||queueOn){
       if(st==='booked') add('Check in',()=>checkInToQueue(a));
-      else if(st==='waiting') add('Call in',()=>handleCallPatient(entry,true,null));
+      else if(st==='waiting'){
+        const waiting=(window.__queueEntries||[]).filter(q=>q.status==='waiting').sort((x,y)=>x.sortKey.localeCompare(y.sortKey)||x.id.localeCompare(y.id));
+        const nextId=waiting.length?waiting[0].id:null;
+        add('Call in',()=>handleCallPatient(entry,entry&&entry.id===nextId,nextId));
+      }
       else if(st==='called') add('Start consultation',()=>startConsultation(entry));
       else if(st==='with_practitioner') add('Mark as completed',()=>completeQueueEntry(entry));
       if(!['completed','cancelled','no-show','left','not_completed'].includes(st)) add('More',()=>a.isWalkInQueueEntry?(showScreen('screen-queue'),loadQueue()):openDetail(a.id,'today'),true);
@@ -884,11 +890,11 @@ async function renderDetail(){
     row.appendChild(btn);
   };
   const isFutureAppointment = isFutureAppointmentDate(a.appointment_date);
-  if(!isFutureAppointment && a.status === 'booked'){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
-  if(!isFutureAppointment && a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in to queue', () => checkInToQueue(a)); }
+  if(!isFutureAppointment && a.status === 'booked' && !(a.practitioners && a.practitioners.queue_enabled === true)){ addAction('Mark as arrived', () => updateStatus('arrived', 'Marked as arrived')); }
+  if(!isFutureAppointment && a.status === 'booked' && a.practitioners && a.practitioners.queue_enabled === true){ addAction('Check in', () => checkInToQueue(a)); }
   if(!isFutureAppointment && a.status === 'booked'){ addAction('Mark as no show', () => confirmNoShow(patientName), true); }
-  if(!isFutureAppointment && a.status === 'arrived'){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
-  if(!isFutureAppointment && a.status === 'with-practitioner'){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
+  if(!isFutureAppointment && a.status === 'arrived' && !(a.practitioners && a.practitioners.queue_enabled === true)){ addAction('Mark as with practitioner', () => updateStatus('with-practitioner', 'Marked as with practitioner')); }
+  if(!isFutureAppointment && a.status === 'with-practitioner' && !(a.practitioners && a.practitioners.queue_enabled === true)){ addAction('Mark as completed', () => updateStatus('completed', 'Marked as completed')); }
   if(isFutureAppointment && ['booked','arrived','with-practitioner'].includes(a.status)){
     const message = document.createElement('p');
     message.className = 'instruction';
@@ -1203,6 +1209,7 @@ $('#show-all-toggle').addEventListener('click', () => {
 
 $('#logout-btn').addEventListener('click', async () => {
   if(receptionRealtimeChannel){ await db.removeChannel(receptionRealtimeChannel); receptionRealtimeChannel = null; }
+  currentAuthUserId = null;
   await db.auth.signOut();
   staffPracticeId = null;
   staffLocationId = null;
