@@ -172,6 +172,10 @@
     <div class="summary-line" id="summary-line"></div>
     <div id="schedule-feedback" aria-live="polite"></div>
 
+    <div class="field" id="today-location-field" hidden>
+      <label for="today-location-select">Location</label>
+      <select id="today-location-select" style="width:100%;min-height:44px;padding:10px;border:1px solid var(--border);border-radius:var(--radius);font:inherit;"></select>
+    </div>
     <div class="field" style="margin-top:var(--s3);">
       <label for="today-practitioner-select">Practitioner</label>
       <select id="today-practitioner-select" style="width:100%;min-height:44px;padding:10px;border:1px solid var(--border);border-radius:var(--radius);font:inherit;"></select>
@@ -526,6 +530,8 @@ let showAllToday = false;
 let todaysAppointments = [];
 let todayPractitioners = [];
 let selectedTodayPractitionerId = null;
+let todayLocations = [];
+let selectedTodayLocationId = null;
 let currentAuthUserId = null;
 let authChangeHandled = false;
 
@@ -627,7 +633,7 @@ async function ensureCurrentReceptionUser(){
 }
 async function forceReceptionSignOut(){
   staffPracticeId=null;staffLocationId=null;staffLocationName=null;currentAuthUserId=null;
-  todayPractitioners=[];selectedTodayPractitionerId=null;todaysAppointments=[];
+  todayPractitioners=[];selectedTodayPractitionerId=null;todayLocations=[];selectedTodayLocationId=null;todaysAppointments=[];
   $('#main-nav').hidden=true;$('#logout-btn').hidden=true;
   showScreen('screen-login');
   showError('You signed in as someone else in another tab, so we have signed this screen out.');
@@ -744,9 +750,25 @@ async function loadToday(){
   const today = new Date(), todayStr = formatDateISO(today);
   $('#today-date').textContent = formatDateLabel(today);
   $('#today-heading').textContent = staffLocationName ? ('Today\'s Schedule — ' + staffLocationName) : 'Today\'s Schedule — All Locations';
+  if(staffLocationId){
+    selectedTodayLocationId=staffLocationId;
+    $('#today-location-field').hidden=true;
+  }else{
+    $('#today-location-field').hidden=false;
+    if(!todayLocations.length){
+      const {data:locations,error:locationError}=await db.from('locations').select('id,name').eq('practice_id',staffPracticeId).order('name',{ascending:true});
+      if(locationError){showError('We could not load practice locations.');return;}
+      todayLocations=locations||[];
+      const locationSelect=$('#today-location-select');locationSelect.innerHTML='';
+      todayLocations.forEach(loc=>{const option=document.createElement('option');option.value=loc.id;option.textContent=loc.name;locationSelect.appendChild(option);});
+      if(!selectedTodayLocationId&&todayLocations.length)selectedTodayLocationId=todayLocations[0].id;
+      locationSelect.value=selectedTodayLocationId||'';
+      locationSelect.onchange=()=>{selectedTodayLocationId=locationSelect.value||null;todayPractitioners=[];selectedTodayPractitionerId=null;loadToday();};
+    }else $('#today-location-select').value=selectedTodayLocationId||'';
+  }
   if(!todayPractitioners.length){
     let pq = db.from('practitioners').select('id,name,queue_enabled').eq('practice_id',staffPracticeId);
-    if(staffLocationId) pq = pq.eq('location_id',staffLocationId);
+    if(selectedTodayLocationId) pq = pq.eq('location_id',selectedTodayLocationId);
     const {data,error} = await pq.order('name',{ascending:true});
     if(error){showError('We could not load practitioners for this location.');return;}
     todayPractitioners = data || [];
@@ -758,6 +780,8 @@ async function loadToday(){
   }
   if(!selectedTodayPractitionerId){$('#attention-list').innerHTML='<li class="no-appts">No practitioners are available at this location.</li>';$('#appt-list').innerHTML='';return;}
   const practitioner=todayPractitioners.find(p=>p.id===selectedTodayPractitionerId);
+  const selectedLocation=todayLocations.find(loc=>loc.id===selectedTodayLocationId);
+  $('#today-heading').textContent='Today\'s Schedule — '+(staffLocationName|| (selectedLocation?selectedLocation.name:'All Locations'));
   const {data:appts,error:apptErr}=await db.from('appointments')
     .select('id,appointment_date,appointment_time,status,reason,is_emergency,practitioner_id,location_id,patient_id,patients(first_name,surname,email,mobile_number),practitioners(name,queue_enabled,appointment_duration_minutes),locations(name)')
     .eq('practice_id',staffPracticeId).eq('appointment_date',todayStr).eq('practitioner_id',selectedTodayPractitionerId).order('appointment_time',{ascending:true});
