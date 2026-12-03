@@ -688,11 +688,13 @@ async function handleLoggedIn(user){
 
   if(roleErr || !roleRow){
     showError('We could not find a receptionist account linked to this login. Please contact your practice administrator.');
+    currentAuthUserId=null;
     await db.auth.signOut();
     return;
   }
   if(!roleRow.is_active){
     showError('Your account is inactive. Please contact your practice administrator.');
+    currentAuthUserId=null;
     await db.auth.signOut();
     return;
   }
@@ -1198,7 +1200,7 @@ $('#login-form').addEventListener('submit', async (e) => {
     showError("We couldn't sign you in. Please check your email and password and try again.");
     return;
   }
-  await handleLoggedIn(data.user);
+  if(!currentAuthUserId){ currentAuthUserId=data.user.id; await handleLoggedIn(data.user); }
 });
 
 $('#forgot-link').addEventListener('click', (e) => {
