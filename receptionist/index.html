@@ -637,7 +637,7 @@ async function forceReceptionSignOut(){
   $('#main-nav').hidden=true;$('#logout-btn').hidden=true;
   showScreen('screen-login');
   showError('You signed in as someone else in another tab, so we have signed this screen out.');
-  await db.auth.signOut();
+  statusLinks.clear(); await db.auth.signOut();
 }
 db.auth.onAuthStateChange((event,session)=>{
   if(event==='INITIAL_SESSION')return;
@@ -698,13 +698,13 @@ async function handleLoggedIn(user){
   if(roleErr || !roleRow){
     showError('We could not find a receptionist account linked to this login. Please contact your practice administrator.');
     currentAuthUserId=null;
-    await db.auth.signOut();
+    statusLinks.clear(); await db.auth.signOut();
     return;
   }
   if(!roleRow.is_active){
     showError('Your account is inactive. Please contact your practice administrator.');
     currentAuthUserId=null;
-    await db.auth.signOut();
+    statusLinks.clear(); await db.auth.signOut();
     return;
   }
 
@@ -778,7 +778,7 @@ async function loadToday(){
     sel.value=selectedTodayPractitionerId || ''; sel.disabled=todayPractitioners.length<2;
     sel.onchange=()=>{selectedTodayPractitionerId=sel.value||null;loadToday();};
   }
-  if(!selectedTodayPractitionerId){$('#attention-list').innerHTML='<li class="no-appts">No practitioners are available at this location.</li>';$('#appt-list').innerHTML='';return;}
+  if(!selectedTodayPractitionerId){$('#summary-line').textContent='';$('#attention-list').parentElement.hidden=false;$('#attention-list').innerHTML='<li class="no-appts">No practitioners are available at this location.</li>';$('#appt-list').innerHTML='';return;}
   const practitioner=todayPractitioners.find(p=>p.id===selectedTodayPractitionerId);
   const selectedLocation=todayLocations.find(loc=>loc.id===selectedTodayLocationId);
   $('#today-heading').textContent='Today\'s Schedule — '+(staffLocationName|| (selectedLocation?selectedLocation.name:'All Locations'));
@@ -813,15 +813,19 @@ function renderToday(){
   const attention=[],rest=[],finished=[];
   todaysAppointments.forEach(a=>{const st=scheduleStatus(a);if(['waiting','called','with_practitioner'].includes(st))attention.push(a);else if(['completed','cancelled','no-show','not_completed'].includes(st))finished.push(a);else rest.push(a);});
   attention.sort((a,b)=>Number(!!a.isWalkInQueueEntry)-Number(!!b.isWalkInQueueEntry)||String(a.isWalkInQueueEntry?a.checked_in_at:a.appointment_time).localeCompare(String(b.isWalkInQueueEntry?b.checked_in_at:b.appointment_time)));
-  $('#summary-line').textContent=(todaysAppointments.length-finished.length)+' active item(s) today.';
+  const active=todaysAppointments.length-finished.length;
+  $('#summary-line').textContent=active?active+' active patient'+(active===1?'':'s'):'No active patients.'+(finished.length?' '+finished.length+' completed or closed today.':'');
+  $('#attention-list').parentElement.hidden=!active;
+  $('#show-all-toggle').previousElementSibling.hidden=!active;
+  $('#show-all-toggle').hidden=!finished.length;
   $('#show-all-toggle').textContent=showAllToday?'Hide completed':'Show completed ('+finished.length+')';
   $('#show-all-toggle').setAttribute('aria-pressed',String(showAllToday));
   renderScheduleRows($('#attention-list'),attention,queueOn,'No one needs attention right now.');
-  renderScheduleRows($('#appt-list'),showAllToday?[...rest,...finished]:rest,queueOn,'No other appointments for this practitioner today.');
+  renderScheduleRows($('#appt-list'),showAllToday?[...rest,...finished]:rest,queueOn,active?'No other appointments for this practitioner today.':'');
 }
 function renderScheduleRows(list,rows,queueOn,emptyText){
   list.innerHTML='';
-  if(!rows.length){const li=document.createElement('li');li.className='no-appts';li.textContent=emptyText;list.appendChild(li);return;}
+  if(!rows.length){if(!emptyText)return;const li=document.createElement('li');li.className='no-appts';li.textContent=emptyText;list.appendChild(li);return;}
   rows.forEach(a=>{
     const name=a.patients?a.patients.first_name+' '+a.patients.surname:'Unknown patient';
     const time=a.isWalkInQueueEntry?new Date(a.checked_in_at).toLocaleTimeString('en-ZA',{hour:'2-digit',minute:'2-digit'}):formatTime(a.appointment_time);
@@ -866,6 +870,10 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
       addMore(more);
     }
+    const linkKey=statusLinkKey(a);
+    if(['waiting','called','with_practitioner','stepped_away'].includes(st)){
+      if(statusLinks.has(linkKey))actions.appendChild(createCopyLinkButton(statusLinks.get(linkKey),name));
+    }else if(['completed','cancelled','no-show','not_completed'].includes(st))statusLinks.delete(linkKey);
     if(actions.children.length)card.appendChild(actions);li.appendChild(card);list.appendChild(li);
   });
 }
@@ -1064,19 +1072,42 @@ async function checkInToQueue(a){
   const expiresAt=new Date(today.getFullYear(),today.getMonth(),today.getDate(),23,59,59);
   const {error}=await db.rpc('queue_check_in',{p_appointment_id:a.id,p_token_hash:tokenHash,p_expires_at:expiresAt.toISOString()});
   if(error){showError(error.message||'We could not check this patient into the queue.');return;}
-  showQueueLink(rawToken);announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' checked in and joined the queue.');await loadToday();
+  showQueueLink(rawToken,a);announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' checked in and joined the queue.');await loadToday();
   const row=document.getElementById('schedule-row-'+a.id);if(row&&row.querySelector('button'))row.querySelector('button').focus();
 }
 
-function showQueueLink(rawToken){
+// Raw tokens are only held in memory; the database stores their hashes.
+const statusLinks = new Map();
+function statusLinkKey(a){
+  if(!a.isWalkInQueueEntry) return 'appt:'+a.id;
+  const entry=(window.__queueEntries||[]).find(e=>e.id===a.queueEntryId);
+  return entry?'walkin:'+entry.patient_id+':'+entry.practitioner_id:null;
+}
+function createCopyLinkButton(link,name){
+  const wrap=document.createElement('span');
+  const b=document.createElement('button');b.type='button';b.className='small-btn';b.textContent='Copy status link for '+name;
+  b.addEventListener('click',async()=>{
+    try{
+      await navigator.clipboard.writeText(link);
+      announce('Status link for '+name+' copied.');
+    }catch(e){
+      // Copying was blocked: offer the link in a field that can be copied by hand.
+      let field=wrap.querySelector('input');
+      if(!field){field=document.createElement('input');field.type='text';field.readOnly=true;field.value=link;field.setAttribute('aria-label','Status link for '+name);field.style.width='100%';wrap.appendChild(field);}
+      field.focus();field.select();
+      announce('Could not copy automatically. The link is selected so you can copy it.');
+    }
+  });
+  wrap.appendChild(b);return wrap;
+}
+function showQueueLink(rawToken,a){
   const link = QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
-  const box = document.createElement('div'); box.className='confirm-dialog';
-  const p=document.createElement('p');p.textContent='Share this link with the patient so they can see their own queue status:';
-  const url=document.createElement('p');url.style.wordBreak='break-all';url.style.fontFamily='monospace';url.style.fontSize='14px';url.textContent=link;
-  box.appendChild(p);box.appendChild(url);
-  const target=$('#screen-today').hidden?$('#confirm-area'):$('#schedule-feedback');
-  target.innerHTML='';target.appendChild(box);box.tabIndex=-1;box.focus();
-  announce('A queue status link has been created for this patient.');
+  const name=a.patients?a.patients.first_name+' '+a.patients.surname:'this patient';
+  statusLinks.set('appt:'+a.id,link);
+  if(!$('#screen-today').hidden)return; // the schedule row carries the button
+  const box=document.createElement('div');box.className='confirm-dialog';
+  box.appendChild(createCopyLinkButton(link,name));
+  const target=$('#confirm-area');target.innerHTML='';target.appendChild(box);box.tabIndex=-1;box.focus();
 }
 
 function confirmNoShow(patientName){
@@ -1267,7 +1298,7 @@ $('#show-all-toggle').addEventListener('click', () => {
 $('#logout-btn').addEventListener('click', async () => {
   if(receptionRealtimeChannel){ await db.removeChannel(receptionRealtimeChannel); receptionRealtimeChannel = null; }
   currentAuthUserId = null;
-  await db.auth.signOut();
+  statusLinks.clear(); await db.auth.signOut();
   staffPracticeId = null;
   staffLocationId = null;
   staffLocationName = null;
@@ -2499,7 +2530,9 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
 
   showScreen('screen-wq-done');
   $('#wq-done-text').textContent = wqState.patient.name + (earlierEntry ? ' has been checked back in to the queue.' : ' has been added to the waiting queue.');
-  $('#wq-done-link').textContent = 'Share this link with the patient: ' + QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
+  const statusLink = QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
+  statusLinks.set('walkin:' + patientId + ':' + wqState.practitionerId, statusLink);
+  $('#wq-done-link').replaceChildren(createCopyLinkButton(statusLink, wqState.patient.name));
   announce(wqState.patient.name + (earlierEntry ? ' checked back in.' : ' added to the queue.') + ' A queue status link has been created.');
 });
 
