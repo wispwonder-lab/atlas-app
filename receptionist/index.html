@@ -829,7 +829,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
         if(['booked','arrived'].includes(a.status)){
           more.push(['Reschedule',()=>openReschedule(a)],['Cancel appointment',async()=>{await openDetail(a.id,'today');confirmCancel(name,a);}]);
         }
-        more.push(['Open booking details',()=>openDetail(a.id,'today')]);
+        if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
       }
       addMore(more);
     }else{
@@ -852,7 +852,13 @@ async function updateAppointmentFromSchedule(a,status,eventText){
   if(!data||data.length!==1){showError('You do not have permission to change this appointment.');return;}
   const {error:historyError}=await db.from('appointment_timeline').insert({appointment_id:a.id,event_text:eventText});
   if(historyError){showError(historyError.message||'The appointment changed, but its history could not be saved.');return;}
-  announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' '+eventText.toLowerCase()+'.');await loadToday();
+  announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' '+eventText.toLowerCase()+'.');await loadToday();focusScheduleRow(a.id);
+}
+function focusScheduleRow(id){
+  const row=document.getElementById('schedule-row-'+id);
+  if(row){row.focus();return;}
+  const next=$('#attention-list li')||$('#appt-list li');
+  if(next){next.tabIndex=-1;next.focus();}else $('#today-heading').focus();
 }
 
 let currentApptId = null;
@@ -2627,19 +2633,19 @@ async function callQueueEntry(entry,nextId,reason){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_call',{p_queue_entry_id:entry.id,p_calculated_next_entry_id:nextId,p_override_reason:reason||null});
   if(error){showError(error.message||'We could not call this patient.');return;}
-  announce(entry.patientName+' called in.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();}else focusQueueEntry(entry);
+  announce(entry.patientName+' called in.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();else focusScheduleRow(entry.appointment_id||entry.id);}else focusQueueEntry(entry);
 }
 async function startConsultation(entry){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_start_consultation',{p_queue_entry_id:entry.id});
   if(error){showError(error.message||'We could not start this consultation.');return;}
-  announce(entry.patientName+' consultation started.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();}else focusQueueEntry(entry);
+  announce(entry.patientName+' consultation started.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row&&row.querySelector('button'))row.querySelector('button').focus();else focusScheduleRow(entry.appointment_id||entry.id);}else focusQueueEntry(entry);
 }
 async function completeQueueEntry(entry){
   clearError();if(!entry||!await ensureCurrentReceptionUser())return;
   const {error}=await db.rpc('queue_complete',{p_queue_entry_id:entry.id});
   if(error){showError(error.message||'We could not complete this consultation.');return;}
-  announce(entry.patientName+' consultation completed.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();}else focusQueueEntry(entry);
+  announce(entry.patientName+' consultation completed.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();else focusScheduleRow(entry.appointment_id||entry.id);}else focusQueueEntry(entry);
 }
 
 // A patient who left the queue checks back in from here. Walk-ins go to
@@ -2657,9 +2663,13 @@ async function changeQueueEntryStatus(entry,action){
   const {error}=await db.rpc('queue_change_status',{p_queue_entry_id:entry.id,p_action:action});
   if(error){showError(error.message||'We could not update this queue entry.');return;}
   const labels={step_away:'stepped away',return_to_waiting:'returned to waiting',leave:'left the queue',check_back_in:'checked back in'};
-  announce(entry.patientName+' '+labels[action]+'.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();}else focusQueueEntry(entry);
+  announce(entry.patientName+' '+labels[action]+'.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();else focusScheduleRow(entry.appointment_id||entry.id);}else focusQueueEntry(entry);
 }
-function focusQueueEntry(entry){const card=document.getElementById('queue-entry-'+entry.id);if(card)card.focus();
+function focusQueueEntry(entry){
+  const card=document.getElementById('queue-entry-'+entry.id);
+  if(card){card.focus();return;}
+  const next=$('#queue-waiting .appt-card')||$('#queue-called .appt-card')||$('#queue-with-practitioner .appt-card');
+  if(next)next.focus();else $('#screen-queue h2').focus();
 }
 
 checkExistingSession();
