@@ -797,7 +797,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     const name=a.patients?a.patients.first_name+' '+a.patients.surname:'Unknown patient';
     const time=a.isWalkInQueueEntry?new Date(a.checked_in_at).toLocaleTimeString('en-ZA',{hour:'2-digit',minute:'2-digit'}):formatTime(a.appointment_time);
     const st=scheduleStatus(a),li=document.createElement('li'),card=document.createElement('div');
-    li.id='schedule-row-'+a.id;
+    li.id='schedule-row-'+a.id;li.tabIndex=-1;
     card.className='appt-card';card.setAttribute('role','group');
     card.setAttribute('aria-label',name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st));
     const line=document.createElement('p');line.textContent=name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st)+(a.isWalkInQueueEntry?', walk-in':'');card.appendChild(line);
@@ -2573,7 +2573,7 @@ function handleCallPatient(entry, isCalculatedNext, calculatedNextId){
 }
 
 function confirmQueueOverride(chosenEntry, calculatedEntry){
-  const area = $('#queue-override-area');
+  const area = $('#screen-today').hidden ? $('#queue-override-area') : $('#schedule-feedback');
   area.innerHTML = '';
   const box = document.createElement('div'); box.className = 'confirm-dialog';
   box.setAttribute('role', 'alertdialog');
@@ -2638,7 +2638,6 @@ async function changeQueueEntryStatus(entry,action){
   announce(entry.patientName+' '+labels[action]+'.');await loadQueue();if(!$('#screen-today').hidden){await loadToday();const row=document.getElementById('schedule-row-'+(entry.appointment_id||entry.id));if(row)row.focus();}else focusQueueEntry(entry);
 }
 function focusQueueEntry(entry){const card=document.getElementById('queue-entry-'+entry.id);if(card)card.focus();
-}
 }
 
 checkExistingSession();
