@@ -468,13 +468,18 @@
     <h2 id="eod-heading" tabindex="-1">End of Day</h2>
     <p class="instruction" id="eod-date"></p>
     <div class="stat-grid" id="eod-stats"></div>
-    <h3>Not Completed</h3>
-    <p class="instruction">Queue entries closed at the end of a day are kept here for reference. They are not marked as completed.</p>
-    <div id="eod-not-completed"></div>
-    <div id="eod-action-area"></div>
-    <button type="button" class="primary" id="eod-clear-queue-btn">End Day &amp; Clear Queue</button>
     <h3>Tomorrow's schedule</h3>
     <div id="eod-tomorrow"></div>
+    <h3>Close the queue</h3>
+    <p class="instruction">Anyone still in the queue today is moved to the list below. Appointment records are kept.</p>
+    <div id="eod-action-area" aria-live="polite"></div>
+    <button type="button" class="primary" id="eod-clear-queue-btn">Close the queue for today</button>
+    <div class="top-row" style="margin-top:var(--s3);">
+      <h3 id="eod-not-completed-heading" style="margin:0;">Left in the queue at close</h3>
+      <button type="button" class="small-btn" id="eod-earlier-toggle" aria-pressed="false">Show earlier days</button>
+    </div>
+    <p class="instruction">These patients were not marked as completed.</p>
+    <div id="eod-not-completed"></div>
   </section>
 
   <!-- SEARCH -->
@@ -2018,6 +2023,7 @@ $('#eod-nav-btn').addEventListener('click', () => { renderEndOfDay(); });
 
 async function renderEndOfDay(){
   showScreen('screen-eod');
+  eodShowEarlier = false;
   const today = new Date();
   $('#eod-date').textContent = formatDateLabel(today);
   $('#eod-stats').innerHTML = '<p class="loading-text">Loading today\'s totals...</p>';
@@ -2058,14 +2064,18 @@ async function renderEndOfDay(){
   await renderEodTomorrow();
 }
 
+let eodShowEarlier = false;
 async function renderNotCompletedQueue(){
   const wrap = $('#eod-not-completed');
-  wrap.innerHTML = '<p class="loading-text">Loading not completed queue entries...</p>';
+  wrap.innerHTML = '<p class="loading-text">Loading...</p>';
   let query = db.from('queue_entries')
     .select('id, status_before_end_of_day, checked_in_at, patients(first_name, surname), practitioners(name)')
     .eq('practice_id', staffPracticeId).eq('status', 'not_completed')
     .order('checked_in_at', { ascending:false }).limit(50);
+  if(!eodShowEarlier) query = query.gte('checked_in_at', localDayBounds().start);
   if(staffLocationId) query = query.eq('location_id', staffLocationId);
+  $('#eod-earlier-toggle').textContent = eodShowEarlier ? 'Show today only' : 'Show earlier days';
+  $('#eod-earlier-toggle').setAttribute('aria-pressed', String(eodShowEarlier));
   const { data, error } = await query;
   if(error){
     wrap.innerHTML = '';
@@ -2073,9 +2083,10 @@ async function renderNotCompletedQueue(){
     return;
   }
   wrap.innerHTML = '';
+  $('#eod-not-completed-heading').textContent = (eodShowEarlier ? 'Left in the queue at close, recent days' : 'Left in the queue at close today') + ' (' + (data ? data.length : 0) + ')';
   if(!data || data.length === 0){
     const p = document.createElement('p'); p.className = 'no-appts';
-    p.textContent = 'No unfinished queue entries have been closed yet.';
+    p.textContent = eodShowEarlier ? 'No one was left in the queue at close on recent days.' : 'No one has been left in the queue today.';
     wrap.appendChild(p);
     return;
   }
@@ -2084,15 +2095,22 @@ async function renderNotCompletedQueue(){
     const practitioner = entry.practitioners ? entry.practitioners.name : 'Practitioner not assigned';
     const card = document.createElement('div'); card.className = 'appt-card';
     const when = new Date(entry.checked_in_at).toLocaleString('en-ZA', { weekday:'short', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
-    card.textContent = name + ' — ' + practitioner + ' — ' + when + ' — Not completed (was ' + (entry.status_before_end_of_day || 'in queue') + ')';
+    card.textContent = name + ' — ' + practitioner + ' — ' + when + ' — was ' + (({waiting:'waiting',called:'called',with_practitioner:'with the practitioner',stepped_away:'stepped away',left:'left the queue'})[entry.status_before_end_of_day] || 'in the queue');
     wrap.appendChild(card);
   });
 }
 
 async function endDayAndClearQueue(){
-  if(!window.confirm('End the day and clear the active queue? Unfinished entries will move to Not Completed. Appointment records will be kept.')) return;
   clearError();
   const { start, end } = localDayBounds();
+  let countQuery = db.from('queue_entries').select('id', { count:'exact', head:true })
+    .eq('practice_id', staffPracticeId).gte('checked_in_at', start).lt('checked_in_at', end)
+    .not('status', 'in', '(completed,not_completed)');
+  if(staffLocationId) countQuery = countQuery.eq('location_id', staffLocationId);
+  const { count, error: countError } = await countQuery;
+  if(countError){ showError('We could not check who is still in the queue. Technical detail: ' + countError.message); return; }
+  if(!count){ $('#eod-action-area').textContent = 'No one is left in the queue today.'; announce('No one is left in the queue today.'); return; }
+  if(!window.confirm('Close the queue for today? ' + count + ' patient' + (count === 1 ? '' : 's') + ' still in the queue will be moved to the list of people left in the queue. Appointment records are kept.')) return;
   const { data, error } = await db.rpc('archive_queue_entries_for_period', {
     p_start: start, p_end: end, p_location_id: staffLocationId || null
   });
@@ -2100,12 +2118,14 @@ async function endDayAndClearQueue(){
     showError('We could not end the day and clear the queue. Technical detail: ' + error.message);
     return;
   }
-  $('#eod-action-area').textContent = (data || 0) + ' unfinished queue entr' + ((data || 0) === 1 ? 'y' : 'ies') + ' moved to Not Completed. Appointment records were kept.';
-  announce((data || 0) + ' unfinished queue entries moved to Not Completed. The active queue has been cleared.');
+  const moved = data || 0;
+  $('#eod-action-area').textContent = 'Queue closed. ' + moved + ' patient' + (moved === 1 ? '' : 's') + ' moved to the list below. Appointment records were kept.';
+  announce('Queue closed. ' + moved + ' patient' + (moved === 1 ? '' : 's') + ' moved to the list of people left in the queue.');
   await renderNotCompletedQueue();
 }
 
 $('#eod-clear-queue-btn').addEventListener('click', endDayAndClearQueue);
+$('#eod-earlier-toggle').addEventListener('click', () => { eodShowEarlier = !eodShowEarlier; renderNotCompletedQueue(); });
 
 async function renderEodTomorrow(){
   const wrap = $('#eod-tomorrow');
