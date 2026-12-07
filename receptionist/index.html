@@ -857,6 +857,9 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       if(st==='called'){more.push(['Return to waiting',()=>changeQueueEntryStatus(entry,'return_to_waiting')],['Left queue',()=>changeQueueEntryStatus(entry,'leave')]);}
       if(st==='stepped_away')more.push(['Return to waiting',()=>changeQueueEntryStatus(entry,'return_to_waiting')]);
       if(st==='left')more.push(['Check back in',()=>changeQueueEntryStatus(entry,'check_back_in')]);
+      if(st==='completed'&&entry)more.push(['Reopen consultation',()=>confirmUndo(name,'Reopen '+name+'\'s consultation?',()=>undoQueueStep(entry,'consultation reopened'))]);
+      if(st==='with_practitioner'&&entry)more.push(['Undo start',()=>confirmUndo(name,'Undo the start of '+name+'\'s consultation? They will go back to Called.',()=>undoQueueStep(entry,'consultation start undone'))]);
+      if(!a.isWalkInQueueEntry&&a.status==='no-show'&&st==='no-show')more.push(['Mark as booked again',()=>confirmUndo(name,'Mark '+name+' as booked again?',()=>undoAppointmentStep(a,'marked as booked again'))]);
       if(!a.isWalkInQueueEntry){
         if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name); }]);
         if(['booked','arrived'].includes(a.status)){
@@ -870,6 +873,10 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       else if(st==='arrived') add('Mark as with practitioner',()=>updateAppointmentFromSchedule(a,'with-practitioner','Marked as with practitioner'));
       else if(st==='with-practitioner') add('Mark as completed',()=>updateAppointmentFromSchedule(a,'completed','Marked as completed'));
       const more=[];
+      if(st==='arrived')more.push(['Undo arrival',()=>confirmUndo(name,'Undo '+name+'\'s arrival? They will go back to Booked.',()=>undoAppointmentStep(a,'arrival undone'))]);
+      if(st==='with_practitioner')more.push(['Undo start',()=>confirmUndo(name,'Undo the start of '+name+'\'s consultation? They will go back to Arrived.',()=>undoAppointmentStep(a,'consultation start undone'))]);
+      if(st==='completed')more.push(['Reopen consultation',()=>confirmUndo(name,'Reopen '+name+'\'s consultation?',()=>undoAppointmentStep(a,'consultation reopened'))]);
+      if(st==='no-show')more.push(['Mark as booked again',()=>confirmUndo(name,'Mark '+name+' as booked again?',()=>undoAppointmentStep(a,'marked as booked again'))]);
       if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name);}]);
       if(['booked','arrived'].includes(a.status))more.push(['Reschedule',()=>openReschedule(a)],['Cancel appointment',async()=>{await openDetail(a.id,'today');confirmCancel(name,a);}]);
       if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
@@ -881,6 +888,30 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     }else if(['completed','cancelled','no-show','not_completed'].includes(st))statusLinks.delete(linkKey);
     if(actions.children.length)card.appendChild(actions);li.appendChild(card);list.appendChild(li);
   });
+}
+// One-step undo for today's patients. The database refuses anything else.
+function confirmUndo(name,question,action){
+  const area=$('#schedule-feedback');area.innerHTML='';
+  const box=document.createElement('div');box.className='confirm-dialog';box.setAttribute('role','alertdialog');box.setAttribute('aria-label','Confirm undo');
+  const p=document.createElement('p');p.textContent=question;p.tabIndex=-1;
+  const row=document.createElement('div');row.className='action-row';
+  const yes=document.createElement('button');yes.type='button';yes.textContent='Yes, undo';
+  const no=document.createElement('button');no.type='button';no.className='secondary';no.textContent='No, keep as is';
+  yes.addEventListener('click',async()=>{area.innerHTML='';await action();});
+  no.addEventListener('click',()=>{area.innerHTML='';announce('Kept as is.');});
+  row.appendChild(yes);row.appendChild(no);box.appendChild(p);box.appendChild(row);area.appendChild(box);p.focus();
+}
+async function undoQueueStep(entry,doneText){
+  clearError();if(!entry||!await ensureCurrentReceptionUser())return;
+  const {error}=await db.rpc('queue_undo_step',{p_queue_entry_id:entry.id});
+  if(error){showError(error.message||'We could not undo this step.');return;}
+  announce(entry.patientName+': '+doneText+'.');await loadToday();focusScheduleRow(entry.appointment_id||entry.id);
+}
+async function undoAppointmentStep(a,doneText){
+  clearError();if(!await ensureCurrentReceptionUser())return;
+  const {error}=await db.rpc('appointment_undo_status',{p_appointment_id:a.id});
+  if(error){showError(error.message||'We could not undo this step.');return;}
+  announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+': '+doneText+'.');await loadToday();focusScheduleRow(a.id);
 }
 async function updateAppointmentFromSchedule(a,status,eventText){
   clearError();if(!await ensureCurrentReceptionUser())return;
