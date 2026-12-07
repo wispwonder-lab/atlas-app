@@ -2295,6 +2295,8 @@ async function confirmReschedule(newDateStr, newDateLabel, newTime){
     if(updateErr.code === '23505'){
       showError('That time was just taken by someone else. Please choose a different time.');
       await renderRescheduleSlots();
+    } else if(/future date/i.test(updateErr.message || '')){
+      showError('This patient is already checked in, so the appointment cannot be moved to another day yet. On the patient\'s row choose More, then Left queue, and then try Reschedule again.');
     } else {
       showError('We could not reschedule this appointment right now. Technical detail: ' + updateErr.message);
     }
