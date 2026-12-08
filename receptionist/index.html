@@ -874,7 +874,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       else if(st==='with-practitioner') add('Mark as completed',()=>updateAppointmentFromSchedule(a,'completed','Marked as completed'));
       const more=[];
       if(st==='arrived')more.push(['Undo arrival',()=>confirmUndo(name,'Undo '+name+'\'s arrival? They will go back to Booked.',()=>undoAppointmentStep(a,'arrival undone'))]);
-      if(st==='with_practitioner')more.push(['Undo start',()=>confirmUndo(name,'Undo the start of '+name+'\'s consultation? They will go back to Arrived.',()=>undoAppointmentStep(a,'consultation start undone'))]);
+      if(st==='with-practitioner')more.push(['Undo start',()=>confirmUndo(name,'Undo the start of '+name+'\'s consultation? They will go back to Arrived.',()=>undoAppointmentStep(a,'consultation start undone'))]);
       if(st==='completed')more.push(['Reopen consultation',()=>confirmUndo(name,'Reopen '+name+'\'s consultation?',()=>undoAppointmentStep(a,'consultation reopened'))]);
       if(st==='no-show')more.push(['Mark as booked again',()=>confirmUndo(name,'Mark '+name+' as booked again?',()=>undoAppointmentStep(a,'marked as booked again'))]);
       if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name);}]);
