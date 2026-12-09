@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" crossorigin="anonymous"></script>
+<script src="/receptionist/qr.js"></script>
 <style>
   :root{
     --primary:#2563EB; --primary-dark:#1d4ed8; --secondary:#14B8A6;
@@ -413,7 +414,7 @@
   <section id="screen-wq-done" hidden>
     <h2 id="wq-done-heading" tabindex="-1">Added to queue</h2>
     <p class="instruction" id="wq-done-text"></p>
-    <p style="word-break:break-all;font-family:monospace;font-size:14px;" id="wq-done-link"></p>
+    <div id="wq-done-link"></div>
     <button type="button" class="primary" id="wq-another-btn">Add another walk-in</button>
     <button type="button" class="back-btn" id="wq-done-back">Back to Today's Schedule</button>
   </section>
@@ -859,6 +860,10 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       if(st==='left')more.push(['Check back in',()=>changeQueueEntryStatus(entry,'check_back_in')]);
       if(st==='completed'&&entry)more.push(['Reopen consultation',()=>confirmUndo(name,'Reopen '+name+'\'s consultation?',()=>undoQueueStep(entry,'consultation reopened'))]);
       if(st==='with_practitioner'&&entry)more.push(['Undo start',()=>confirmUndo(name,'Undo the start of '+name+'\'s consultation? They will go back to Called.',()=>undoQueueStep(entry,'consultation start undone'))]);
+      if(entry&&['waiting','called','with_practitioner','stepped_away'].includes(st)){
+        if(statusLinks.has(statusLinkKey(a)))more.push(['Show QR code',()=>renderStatusLinkPanel($('#schedule-feedback'),{name,link:statusLinks.get(statusLinkKey(a)),noEmail:true})]);
+        more.push(['Send new link',()=>confirmUndo(name,'Create a new status link for '+name+' and email it? The old link will stop working.',()=>sendNewStatusLink(a,entry),'Yes, send new link','No, keep the current link')]);
+      }
       if(!a.isWalkInQueueEntry&&a.status==='no-show'&&st==='no-show')more.push(['Mark as booked again',()=>confirmUndo(name,'Mark '+name+' as booked again?',()=>undoAppointmentStep(a,'marked as booked again'))]);
       if(!a.isWalkInQueueEntry){
         if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name); }]);
@@ -890,13 +895,13 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
   });
 }
 // One-step undo for today's patients. The database refuses anything else.
-function confirmUndo(name,question,action){
+function confirmUndo(name,question,action,yesLabel,noLabel){
   const area=$('#schedule-feedback');area.innerHTML='';
-  const box=document.createElement('div');box.className='confirm-dialog';box.setAttribute('role','alertdialog');box.setAttribute('aria-label','Confirm undo');
+  const box=document.createElement('div');box.className='confirm-dialog';box.setAttribute('role','alertdialog');box.setAttribute('aria-label','Please confirm');
   const p=document.createElement('p');p.textContent=question;p.tabIndex=-1;
   const row=document.createElement('div');row.className='action-row';
-  const yes=document.createElement('button');yes.type='button';yes.textContent='Yes, undo';
-  const no=document.createElement('button');no.type='button';no.className='secondary';no.textContent='No, keep as is';
+  const yes=document.createElement('button');yes.type='button';yes.textContent=yesLabel||'Yes, undo';
+  const no=document.createElement('button');no.type='button';no.className='secondary';no.textContent=noLabel||'No, keep as is';
   yes.addEventListener('click',async()=>{area.innerHTML='';await action();});
   no.addEventListener('click',()=>{area.innerHTML='';announce('Kept as is.');});
   row.appendChild(yes);row.appendChild(no);box.appendChild(p);box.appendChild(row);area.appendChild(box);p.focus();
@@ -1106,10 +1111,25 @@ async function checkInToQueue(a){
   const rawToken=crypto.randomUUID().replace(/-/g,'')+crypto.randomUUID().replace(/-/g,'');
   const tokenHash=await sha256Hex(rawToken),today=new Date();
   const expiresAt=new Date(today.getFullYear(),today.getMonth(),today.getDate(),23,59,59);
-  const {error}=await db.rpc('queue_check_in',{p_appointment_id:a.id,p_token_hash:tokenHash,p_expires_at:expiresAt.toISOString()});
+  const {data:newEntryId,error}=await db.rpc('queue_check_in',{p_appointment_id:a.id,p_token_hash:tokenHash,p_expires_at:expiresAt.toISOString()});
   if(error){showError(error.message||'We could not check this patient into the queue.');return;}
-  showQueueLink(rawToken,a);announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' checked in and joined the queue.');await loadToday();
+  showQueueLink(rawToken,a,newEntryId);announce((a.patients?a.patients.first_name+' '+a.patients.surname:'The patient')+' checked in and joined the queue.');await loadToday();
   const row=document.getElementById('schedule-row-'+a.id);if(row&&row.querySelector('button'))row.querySelector('button').focus();
+}
+
+// New link for a patient already in the queue. The old link stops working.
+async function sendNewStatusLink(a,entry){
+  clearError();if(!entry||!await ensureCurrentReceptionUser())return;
+  const rawToken=crypto.randomUUID().replace(/-/g,'')+crypto.randomUUID().replace(/-/g,'');
+  const tokenHash=await sha256Hex(rawToken),today=new Date();
+  const expiresAt=new Date(today.getFullYear(),today.getMonth(),today.getDate(),23,59,59);
+  const {error}=await db.rpc('queue_regenerate_link',{p_queue_entry_id:entry.id,p_token_hash:tokenHash,p_expires_at:expiresAt.toISOString()});
+  if(error){showError(error.message||'We could not create a new link.');return;}
+  const link=QUEUE_STATUS_BASE_URL+'/?token='+rawToken;
+  statusLinks.set(statusLinkKey(a),link);
+  const name=entry.patientName||'this patient';
+  renderStatusLinkPanel($('#schedule-feedback'),{name,link,entryId:entry.id,rawToken,email:a.patients&&a.patients.email});
+  await loadToday();
 }
 
 // Raw tokens are only held in memory; the database stores their hashes.
@@ -1119,6 +1139,62 @@ function statusLinkKey(a){
   const entry=(window.__queueEntries||[]).find(e=>e.id===a.queueEntryId);
   return entry?'walkin:'+entry.patient_id+':'+entry.practitioner_id:null;
 }
+function createQrElement(link,name){
+  const m=atlasQrMatrix(link);if(!m)return null;
+  const n=m.length,q=4,size=n+q*2,ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 '+size+' '+size);svg.setAttribute('width','200');svg.setAttribute('height','200');
+  svg.setAttribute('role','img');svg.setAttribute('aria-label','QR code for '+name+'\'s queue status link');svg.setAttribute('shape-rendering','crispEdges');
+  const bg=document.createElementNS(ns,'rect');bg.setAttribute('width',size);bg.setAttribute('height',size);bg.setAttribute('fill','#ffffff');svg.appendChild(bg);
+  let d='';for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(m[r][c])d+='M'+(c+q)+' '+(r+q)+'h1v1h-1z';
+  const path=document.createElementNS(ns,'path');path.setAttribute('d',d);path.setAttribute('fill','#000000');svg.appendChild(path);
+  return svg;
+}
+
+// ---- Emailing the status link ----
+async function emailStatusLink(entryId,rawToken,email){
+  if(!email)return 'No email address is saved for this patient. Use the QR code or copy the link.';
+  if(!entryId)return 'The email could not be sent. Use the QR code or copy the link.';
+  const failText='The email could not be sent. Use the QR code or copy the link.';
+  try{
+    const {data:{session}}=await db.auth.getSession();
+    if(!session)return failText;
+    const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);
+    const resp=await fetch(BACKEND_BASE_URL+'/api/send-queue-link',{
+      method:'POST',signal:ctl.signal,
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},
+      body:JSON.stringify({queueEntryId:entryId,token:rawToken})
+    });
+    clearTimeout(timer);
+    const body=await resp.json().catch(()=>({}));
+    if(resp.ok&&body.sent)return 'Link emailed to '+body.maskedEmail+'.';
+    if(resp.ok&&body.reason==='not_configured')return 'Email sending is not set up yet. Use the QR code or copy the link.';
+    if(resp.status===422||body.reason==='no_email')return 'No email address is saved for this patient. Use the QR code or copy the link.';
+    return failText;
+  }catch(e){return failText;}
+}
+
+// Shows the status link options for one patient: email result, QR code, copy button.
+function renderStatusLinkPanel(container,opts){
+  const {name,link,entryId,rawToken,email,focus,noEmail}=opts;
+  const box=document.createElement('div');box.className='confirm-dialog';box.setAttribute('role','group');box.setAttribute('aria-label','Queue status link for '+name);
+  const title=document.createElement('p');title.style.fontWeight='600';title.textContent='Queue status link for '+name;
+  const status=document.createElement('p');status.setAttribute('role','status');status.textContent='Emailing the link...';
+  const qr=createQrElement(link,name);
+  const hint=document.createElement('p');hint.className='instruction';hint.textContent='The patient can scan this QR code with their phone camera.';
+  const actions=document.createElement('div');actions.className='action-row';
+  actions.appendChild(createCopyLinkButton(link,name));
+  const hide=document.createElement('button');hide.type='button';hide.className='small-btn';hide.textContent='Hide';
+  hide.addEventListener('click',()=>{container.innerHTML='';});
+  actions.appendChild(hide);
+  box.appendChild(title);if(!noEmail)box.appendChild(status);
+  if(qr){box.appendChild(qr);box.appendChild(hint);}
+  box.appendChild(actions);
+  container.replaceChildren(box);
+  if(focus){box.tabIndex=-1;box.focus();}
+  if(!noEmail)emailStatusLink(entryId,rawToken,email).then(text=>{if(box.isConnected)status.textContent=text;});
+}
+
 function createCopyLinkButton(link,name){
   const wrap=document.createElement('span');
   const b=document.createElement('button');b.type='button';b.className='small-btn';b.textContent='Copy status link for '+name;
@@ -1136,14 +1212,12 @@ function createCopyLinkButton(link,name){
   });
   wrap.appendChild(b);return wrap;
 }
-function showQueueLink(rawToken,a){
+function showQueueLink(rawToken,a,entryId){
   const link = QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
   const name=a.patients?a.patients.first_name+' '+a.patients.surname:'this patient';
   statusLinks.set('appt:'+a.id,link);
-  if(!$('#screen-today').hidden)return; // the schedule row carries the button
-  const box=document.createElement('div');box.className='confirm-dialog';
-  box.appendChild(createCopyLinkButton(link,name));
-  const target=$('#confirm-area');target.innerHTML='';target.appendChild(box);box.tabIndex=-1;box.focus();
+  const onToday=!$('#screen-today').hidden;
+  renderStatusLinkPanel(onToday?$('#schedule-feedback'):$('#confirm-area'),{name,link,entryId,rawToken,email:a.patients&&a.patients.email,focus:!onToday});
 }
 
 function confirmNoShow(patientName){
@@ -2464,7 +2538,7 @@ async function runWqPatientSearch(q){
 }
 
 function selectWqExistingPatient(p){
-  wqState.patient = { id: p.id, name: p.first_name + ' ' + p.surname };
+  wqState.patient = { id: p.id, name: p.first_name + ' ' + p.surname, email: p.email || '' };
   $('#wq-patient-search-area').hidden = true;
   $('#wq-selected-patient').hidden = false;
   $('#wq-selected-summary').textContent = 'Selected: ' + wqState.patient.name;
@@ -2552,13 +2626,14 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
     .gte('checked_in_at', dayStart)
     .order('checked_in_at', { ascending: false }).limit(1).maybeSingle();
 
-  let error;
+  let error, newEntryId = null;
   if(earlierEntry){
     ({ error } = await db.from('queue_entries')
       .update({ status: 'waiting', practitioner_id: wqState.practitionerId, checked_in_at: new Date().toISOString(), token_hash: tokenHash, expires_at: expiresAt.toISOString() })
       .eq('id', earlierEntry.id));
+    newEntryId = earlierEntry.id;
   } else {
-    ({ error } = await db.from('queue_entries').insert({
+    const inserted = await db.from('queue_entries').insert({
       practice_id: staffPracticeId,
       location_id: wqState.locationId,
       practitioner_id: wqState.practitionerId,
@@ -2567,7 +2642,9 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
       is_walk_in: true,
       token_hash: tokenHash,
       expires_at: expiresAt.toISOString()
-    }));
+    }).select('id').single();
+    error = inserted.error;
+    newEntryId = inserted.data ? inserted.data.id : null;
   }
 
   btn.disabled = false; btn.textContent = 'Add to queue';
@@ -2585,7 +2662,7 @@ $('#wq-checkin-btn').addEventListener('click', async () => {
   $('#wq-done-text').textContent = wqState.patient.name + (earlierEntry ? ' has been checked back in to the queue.' : ' has been added to the waiting queue.');
   const statusLink = QUEUE_STATUS_BASE_URL + '/?token=' + rawToken;
   statusLinks.set('walkin:' + patientId + ':' + wqState.practitionerId, statusLink);
-  $('#wq-done-link').replaceChildren(createCopyLinkButton(statusLink, wqState.patient.name));
+  renderStatusLinkPanel($('#wq-done-link'), { name: wqState.patient.name, link: statusLink, entryId: newEntryId, rawToken, email: wqState.patient.email });
   announce(wqState.patient.name + (earlierEntry ? ' checked back in.' : ' added to the queue.') + ' A queue status link has been created.');
 });
 
