@@ -67,10 +67,11 @@
     margin-bottom:var(--s2); font-weight:600; color:var(--primary-dark); font-size:15px;
   }
   .top-row{ display:flex; justify-content:space-between; align-items:center; gap:var(--s2); }
-  button.small-btn{
+  button.small-btn, a.small-btn{
     background:var(--surface); border:1px solid var(--border); color:var(--primary-dark); padding:8px 14px;
     border-radius:var(--radius); font-size:14px; font-weight:600; font-family:inherit; cursor:pointer; min-height:40px;
   }
+  a.small-btn{ display:inline-flex; align-items:center; text-decoration:none; box-sizing:border-box; }
   ul.appt-list{ list-style:none; padding:0; margin:0; }
   ul.appt-list li{ margin-bottom:var(--s1); }
   .appt-card{
@@ -794,7 +795,7 @@ async function loadToday(){
   if(apptErr){showError('We could not load today\'s schedule right now.');return;}
   const {start,end}=localDayBounds(today);
   const {data:qrows,error:qerr}=await db.from('queue_entries')
-    .select('id,status,checked_in_at,appointment_id,patient_id,practitioner_id,is_walk_in,patients(first_name,surname,email),appointments(appointment_time)')
+    .select('id,status,checked_in_at,appointment_id,patient_id,practitioner_id,is_walk_in,patients(first_name,surname,email,mobile_number),appointments(appointment_time)')
     .eq('practice_id',staffPracticeId).eq('practitioner_id',selectedTodayPractitionerId).gte('checked_in_at',start).lt('checked_in_at',end)
     .in('status',['waiting','called','with_practitioner','stepped_away','left','completed']);
   if(qerr){showError('We could not load queue details for today.');return;}
@@ -813,6 +814,21 @@ function scheduleStatus(a){
 }
 function scheduleStatusLabel(s){
   return ({booked:'Booked',arrived:'Arrived',waiting:'Waiting',called:'Called',with_practitioner:'With practitioner','with-practitioner':'With practitioner',completed:'Completed',stepped_away:'Stepped away',left:'Left queue',cancelled:'Cancelled','no-show':'No show',not_completed:'Not completed'})[s]||s;
+}
+// Phone numbers: turns 082 123 4567, +27 82 123 4567 or 27821234567 into 27821234567. Returns null if it does not look right.
+function saPhoneDigits(raw){
+  if(!raw)return null;
+  let d=String(raw).replace(/[\s\-().]/g,'');
+  if(d.startsWith('+'))d=d.slice(1);else if(d.startsWith('00'))d=d.slice(2);else if(d.startsWith('0'))d='27'+d.slice(1);
+  return /^27[1-9]\d{8}$/.test(d)?d:null;
+}
+// Call and WhatsApp links for the More menu. Nothing is sent by Atlas; the receptionist opens the call or chat themselves.
+function contactItems(patient){
+  const d=saPhoneDigits(patient&&patient.mobile_number);
+  if(!d)return [['',null,null,'No phone number saved']];
+  const items=[['Call',null,'tel:+'+d]];
+  if(/^27[6-8]\d{8}$/.test(d))items.push(['WhatsApp',null,'https://wa.me/'+d,'opens in a new tab']);
+  return items;
 }
 function renderToday(){
   const p=todayPractitioners.find(x=>x.id===selectedTodayPractitionerId), queueOn=!!(p&&p.queue_enabled);
@@ -842,7 +858,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     const line=document.createElement('p');line.textContent=name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st)+(a.isWalkInQueueEntry?', walk-in':'');card.appendChild(line);
     const actions=document.createElement('div');actions.className='action-row';actions.style.marginBottom='0';
     const add=(label,fn,secondary=false)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-label',label+' '+name);if(secondary)b.className='secondary';b.addEventListener('click',fn);actions.appendChild(b);};
-    const addMore=(items)=>{if(!items.length)return;const details=document.createElement('details');details.className='more-menu';const summary=document.createElement('summary');summary.textContent='More';details.appendChild(summary);const group=document.createElement('div');group.className='more-actions';items.forEach(([label,fn])=>{const b=document.createElement('button');b.type='button';b.className='small-btn';b.textContent=label;b.setAttribute('aria-label',label+' '+name);b.addEventListener('click',fn);group.appendChild(b);});details.appendChild(group);actions.appendChild(details);};
+    const addMore=(items)=>{if(!items.length)return;const details=document.createElement('details');details.className='more-menu';const summary=document.createElement('summary');summary.textContent='More';details.appendChild(summary);const group=document.createElement('div');group.className='more-actions';items.forEach(([label,fn,href,extra])=>{if(href){const l=document.createElement('a');l.className='small-btn';l.href=href;l.textContent=label+' '+name;if(href.startsWith('http')){l.target='_blank';l.rel='noopener noreferrer';}if(extra)l.setAttribute('aria-label',label+' '+name+', '+extra);group.appendChild(l);return;}if(!fn){const n=document.createElement('span');n.className='instruction';n.textContent=extra;group.appendChild(n);return;}const b=document.createElement('button');b.type='button';b.className='small-btn';b.textContent=label;b.setAttribute('aria-label',label+' '+name);b.addEventListener('click',fn);group.appendChild(b);});details.appendChild(group);actions.appendChild(details);};
     const entry=a.isWalkInQueueEntry?(window.__queueEntries||[]).find(e=>e.id===a.queueEntryId):a.queueEntry;
     if(a.isWalkInQueueEntry||queueOn){
       if(st==='booked') add('Check in',()=>checkInToQueue(a));
@@ -872,6 +888,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
         }
         if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
       }
+      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...contactItems(a.patients));
       addMore(more);
     }else{
       if(st==='booked') add('Mark as arrived',()=>updateAppointmentFromSchedule(a,'arrived','Patient marked as arrived'));
@@ -885,6 +902,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name);}]);
       if(['booked','arrived'].includes(a.status))more.push(['Reschedule',()=>openReschedule(a)],['Cancel appointment',async()=>{await openDetail(a.id,'today');confirmCancel(name,a);}]);
       if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
+      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...contactItems(a.patients));
       addMore(more);
     }
     const linkKey=statusLinkKey(a);
