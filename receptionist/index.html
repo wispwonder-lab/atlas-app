@@ -81,6 +81,8 @@
   .appt-card .time{ font-weight:700; }
   .appt-card .who{ display:block; margin-top:2px; }
   .appt-card .loc{ display:block; margin-top:2px; color:var(--text-muted); font-size:14px; }
+  .appt-card .front-desk-note{ margin:6px 0 0; font-size:15px; font-weight:600; }
+  .fd-note-input{ display:block; width:100%; box-sizing:border-box; margin:6px 0; padding:8px; font:inherit; border:1px solid var(--border); border-radius:var(--radius); }
   .appt-card .status{ display:inline-block; margin-top:6px; font-size:13px; font-weight:700; padding:2px 10px; border-radius:12px; }
   .more-menu{margin-top:8px;}
   .more-menu summary{display:inline-block;cursor:pointer;color:var(--primary-dark);font-weight:700;padding:8px 12px;min-height:40px;border:1px solid var(--border);border-radius:var(--radius);background:#fff;}
@@ -799,12 +801,14 @@ async function loadToday(){
     .eq('practice_id',staffPracticeId).eq('practitioner_id',selectedTodayPractitionerId).gte('checked_in_at',start).lt('checked_in_at',end)
     .in('status',['waiting','called','with_practitioner','stepped_away','left','completed']);
   if(qerr){showError('We could not load queue details for today.');return;}
+  const {data:noteRows}=await db.from('front_desk_notes').select('patient_id,note').eq('practice_id',staffPracticeId).eq('note_date',todayStr);
+  window.__frontDeskNotes=new Map((noteRows||[]).map(n=>[n.patient_id,n.note]));
   window.__queueEntries=(qrows||[]).map(q=>({...q,sortKey:q.appointments&&q.appointments.appointment_time?'0-'+q.appointments.appointment_time:'1-'+q.checked_in_at,patientName:q.patients?q.patients.first_name+' '+q.patients.surname:'Unknown patient'}));
   const byAppt=new Map(window.__queueEntries.filter(q=>q.appointment_id).map(q=>[q.appointment_id,q]));
   const booked=(appts||[]).map(a=>({...a,queueEntry:byAppt.get(a.id)||null}));
   const walkins=(qrows||[]).filter(q=>q.is_walk_in&&!q.appointment_id).map(q=>({
     id:q.id,isWalkInQueueEntry:true,queueEntryId:q.id,appointment_time:q.checked_in_at,checked_in_at:q.checked_in_at,
-    status:q.status,practitioner_id:q.practitioner_id,practitioners:practitioner,patients:q.patients,is_walk_in:true
+    status:q.status,practitioner_id:q.practitioner_id,practitioners:practitioner,patients:q.patients,patient_id:q.patient_id,is_walk_in:true
   }));
   todaysAppointments=[...booked,...walkins].sort((a,b)=>String(a.isWalkInQueueEntry?a.checked_in_at:a.appointment_time).localeCompare(String(b.isWalkInQueueEntry?b.checked_in_at:b.appointment_time)));
   renderToday();
@@ -814,6 +818,48 @@ function scheduleStatus(a){
 }
 function scheduleStatusLabel(s){
   return ({booked:'Booked',arrived:'Arrived',waiting:'Waiting',called:'Called',with_practitioner:'With practitioner','with-practitioner':'With practitioner',completed:'Completed',stepped_away:'Stepped away',left:'Left queue',cancelled:'Cancelled','no-show':'No show',not_completed:'Not completed'})[s]||s;
+}
+// Front-desk notes: one short practical note per patient per day, visible to reception staff only.
+function frontDeskNote(a){return (window.__frontDeskNotes&&a.patient_id&&window.__frontDeskNotes.get(a.patient_id))||'';}
+function noteItems(a,name){
+  const note=frontDeskNote(a);
+  const items=[[note?'Edit note':'Add note',()=>openNoteEditor(a,name)]];
+  if(note)items.push(['Remove note',()=>confirmUndo(name,'Remove the note for '+name+'?',()=>removeFrontDeskNote(a),'Yes, remove note','No, keep the note')]);
+  return items;
+}
+function openNoteEditor(a,name){
+  const area=$('#schedule-feedback');area.innerHTML='';
+  const box=document.createElement('div');box.className='confirm-dialog';box.setAttribute('role','group');box.setAttribute('aria-label','Front-desk note for '+name);
+  const label=document.createElement('label');label.htmlFor='fd-note-input';label.style.fontWeight='600';label.textContent='Front-desk note for '+name;
+  const input=document.createElement('textarea');input.id='fd-note-input';input.className='fd-note-input';input.rows=3;input.maxLength=200;input.value=frontDeskNote(a);input.setAttribute('aria-describedby','fd-note-hint');
+  const hint=document.createElement('p');hint.id='fd-note-hint';hint.className='instruction';hint.textContent='Practical notes only. Do not write medical details here. Up to 200 characters.';
+  const row=document.createElement('div');row.className='action-row';
+  const save=document.createElement('button');save.type='button';save.textContent='Save note';
+  const cancel=document.createElement('button');cancel.type='button';cancel.className='secondary';cancel.textContent='Cancel';
+  save.addEventListener('click',()=>saveFrontDeskNote(a,input.value,input));
+  cancel.addEventListener('click',()=>{area.innerHTML='';announce('Note not changed.');});
+  row.appendChild(save);row.appendChild(cancel);
+  box.appendChild(label);box.appendChild(input);box.appendChild(hint);box.appendChild(row);area.appendChild(box);input.focus();
+}
+async function saveFrontDeskNote(a,text,input){
+  clearError();
+  const note=String(text||'').trim();
+  if(!note){announce('Please type a note, or choose Cancel.');if(input)input.focus();return;}
+  if(!a.patient_id||!await ensureCurrentReceptionUser())return;
+  const {error}=await db.from('front_desk_notes').upsert({practice_id:staffPracticeId,patient_id:a.patient_id,note_date:formatDateISO(new Date()),note},{onConflict:'patient_id,note_date'});
+  if(error){showError('We could not save the note.');return;}
+  $('#schedule-feedback').innerHTML='';announce('Note saved.');
+  await loadToday();
+  const row=document.getElementById('schedule-row-'+a.id);if(row)row.focus();
+}
+async function removeFrontDeskNote(a){
+  clearError();
+  if(!a.patient_id||!await ensureCurrentReceptionUser())return;
+  const {error}=await db.from('front_desk_notes').delete().eq('patient_id',a.patient_id).eq('note_date',formatDateISO(new Date()));
+  if(error){showError('We could not remove the note.');return;}
+  announce('Note removed.');
+  await loadToday();
+  const row=document.getElementById('schedule-row-'+a.id);if(row)row.focus();
 }
 // Phone numbers: turns 082 123 4567, +27 82 123 4567 or 27821234567 into 27821234567. Returns null if it does not look right.
 function saPhoneDigits(raw){
@@ -854,8 +900,10 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
     const st=scheduleStatus(a),li=document.createElement('li'),card=document.createElement('div');
     li.id='schedule-row-'+a.id;li.tabIndex=-1;
     card.className='appt-card';card.setAttribute('role','group');
-    card.setAttribute('aria-label',name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st));
+    const fdNote=frontDeskNote(a);
+    card.setAttribute('aria-label',name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st)+(fdNote?', note: '+fdNote:''));
     const line=document.createElement('p');line.textContent=name+', '+time+', '+(a.practitioners?a.practitioners.name:'practitioner')+', '+scheduleStatusLabel(st)+(a.isWalkInQueueEntry?', walk-in':'');card.appendChild(line);
+    if(fdNote){const np=document.createElement('p');np.className='front-desk-note';np.textContent='Note: '+fdNote;card.appendChild(np);}
     const actions=document.createElement('div');actions.className='action-row';actions.style.marginBottom='0';
     const add=(label,fn,secondary=false)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-label',label+' '+name);if(secondary)b.className='secondary';b.addEventListener('click',fn);actions.appendChild(b);};
     const addMore=(items)=>{if(!items.length)return;const details=document.createElement('details');details.className='more-menu';const summary=document.createElement('summary');summary.textContent='More';details.appendChild(summary);const group=document.createElement('div');group.className='more-actions';items.forEach(([label,fn,href,extra])=>{if(href){const l=document.createElement('a');l.className='small-btn';l.href=href;l.textContent=label+' '+name;if(href.startsWith('http')){l.target='_blank';l.rel='noopener noreferrer';}if(extra)l.setAttribute('aria-label',label+' '+name+', '+extra);group.appendChild(l);return;}if(!fn){const n=document.createElement('span');n.className='instruction';n.textContent=extra;group.appendChild(n);return;}const b=document.createElement('button');b.type='button';b.className='small-btn';b.textContent=label;b.setAttribute('aria-label',label+' '+name);b.addEventListener('click',fn);group.appendChild(b);});details.appendChild(group);actions.appendChild(details);};
@@ -888,7 +936,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
         }
         if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
       }
-      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...contactItems(a.patients));
+      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...noteItems(a,name),...contactItems(a.patients));
       addMore(more);
     }else{
       if(st==='booked') add('Mark as arrived',()=>updateAppointmentFromSchedule(a,'arrived','Patient marked as arrived'));
@@ -902,7 +950,7 @@ function renderScheduleRows(list,rows,queueOn,emptyText){
       if(a.status==='booked')more.push(['Mark as no show',async()=>{await openDetail(a.id,'today');confirmNoShow(name);}]);
       if(['booked','arrived'].includes(a.status))more.push(['Reschedule',()=>openReschedule(a)],['Cancel appointment',async()=>{await openDetail(a.id,'today');confirmCancel(name,a);}]);
       if(!['completed','cancelled','no-show'].includes(st))more.push(['Open booking details',()=>openDetail(a.id,'today')]);
-      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...contactItems(a.patients));
+      if(!['completed','cancelled','no-show','not_completed'].includes(st))more.push(...noteItems(a,name),...contactItems(a.patients));
       addMore(more);
     }
     const linkKey=statusLinkKey(a);
